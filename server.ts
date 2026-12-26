@@ -23,36 +23,72 @@ const io = new SocketIOServer(server, {
   pingTimeout: 5000,
 });
 
-// 0. PASSWORTSCHUTZ FÜR /remote (Konfigurierbar via REMOTE_PASSWORD oder MASTER_PIN)
-const REMOTE_PIN = String(process.env.REMOTE_PASSWORD || process.env.MASTER_PIN || '9999');
-const REMOTE_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-const validRemoteTokens = new Map<string, number>();
+// 0. OPTIONALER PASSWORTSCHUTZ PRO GLÜCKSRAD (scrypt + raumspezifische Tokens)
+// Optionales Server-Override ausschließlich über Umgebungsvariable (kein Hardcoded-Default)
+const MASTER_OVERRIDE_PASSWORD = String(process.env.REMOTE_PASSWORD || process.env.MASTER_PIN || '').trim();
+const ROOM_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const validRoomTokens = new Map<string, { roomId: string; expiresAt: number }>();
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
-function hashSecret(val: string): Buffer {
-  return crypto.createHash('sha256').update(val).digest();
+function hashWheelPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
 }
 
-function verifyPassword(input: string): boolean {
+function verifyScryptPassword(input: string, storedHash: string): boolean {
+  if (!input || !storedHash) return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    const actualBuf = crypto.scryptSync(input, salt, expectedBuf.length);
+    if (actualBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(actualBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+function verifyMasterOverride(input: string): boolean {
+  if (!MASTER_OVERRIDE_PASSWORD || !input) return false;
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(MASTER_OVERRIDE_PASSWORD).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function verifyWheelPassword(input: string, storedHash?: string): boolean {
   if (typeof input !== 'string' || !input) return false;
-  return crypto.timingSafeEqual(hashSecret(input), hashSecret(REMOTE_PIN));
+  if (!storedHash) return true;
+  if (verifyScryptPassword(input, storedHash)) return true;
+  return verifyMasterOverride(input);
 }
 
-function createRemoteToken(): string {
+function createRoomToken(roomId: string): string {
   const token = crypto.randomBytes(32).toString('hex');
-  validRemoteTokens.set(token, Date.now() + REMOTE_TOKEN_TTL_MS);
+  validRoomTokens.set(token, { roomId, expiresAt: Date.now() + ROOM_TOKEN_TTL_MS });
   return token;
 }
 
-function isValidRemoteToken(token: unknown): boolean {
+function isValidRoomToken(token: unknown, roomId: string): boolean {
   if (typeof token !== 'string' || !token) return false;
-  const expiresAt = validRemoteTokens.get(token);
-  if (!expiresAt) return false;
-  if (Date.now() > expiresAt) {
-    validRemoteTokens.delete(token);
+  const entry = validRoomTokens.get(token);
+  if (!entry) return false;
+  if (Date.now() > entry.expiresAt) {
+    validRoomTokens.delete(token);
     return false;
   }
-  return true;
+  return entry.roomId === roomId;
+}
+
+function revokeRoomTokensForRoom(roomId: string) {
+  for (const [token, entry] of validRoomTokens.entries()) {
+    if (entry.roomId === roomId) {
+      validRoomTokens.delete(token);
+    }
+  }
 }
 
 function extractRequestToken(req: Request): string {
@@ -60,7 +96,7 @@ function extractRequestToken(req: Request): string {
   if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
     return auth.slice(7).trim();
   }
-  const headerToken = req.headers['x-remote-token'];
+  const headerToken = req.headers['x-room-token'];
   if (typeof headerToken === 'string') return headerToken.trim();
   return '';
 }
@@ -87,6 +123,16 @@ interface StoredWheel {
   options: string[];
   spinDuration: number;
   updatedAt: number;
+  passwordHash?: string;
+}
+
+interface PublicWheel {
+  id: string;
+  title: string;
+  options: string[];
+  spinDuration: number;
+  updatedAt: number;
+  hasPassword: boolean;
 }
 
 interface SpinResult {
@@ -139,6 +185,17 @@ function normalizeId(raw: string): string {
     .replace(/[^a-z0-9_-]/g, '');
 }
 
+function toPublicWheel(w: StoredWheel): PublicWheel {
+  return {
+    id: w.id,
+    title: w.title,
+    options: [...w.options],
+    spinDuration: w.spinDuration,
+    updatedAt: w.updatedAt,
+    hasPassword: Boolean(w.passwordHash),
+  };
+}
+
 function sanitizeOptions(opts: unknown): string[] {
   if (!Array.isArray(opts)) return [];
   return opts
@@ -160,6 +217,9 @@ function loadWheelsFromDisk(): StoredWheel[] {
             options: sanitizeOptions(w.options),
             spinDuration: Math.max(1000, Math.min(30000, Number(w.spinDuration) || 6000)),
             updatedAt: Number(w.updatedAt) || Date.now(),
+            ...(typeof w.passwordHash === 'string' && w.passwordHash.includes(':')
+              ? { passwordHash: w.passwordHash }
+              : {}),
           }))
           .filter((w) => w.id.length > 0);
         if (!cleaned.some((w) => w.id === DEFAULT_WHEEL.id)) {
@@ -189,7 +249,19 @@ function saveWheelsToDisk() {
 
 storedWheels = loadWheelsFromDisk();
 
-function upsertStoredWheel(wheel: Partial<StoredWheel> & { id: string }): StoredWheel | null {
+function findStoredWheel(roomId: string): StoredWheel | undefined {
+  const id = normalizeId(roomId);
+  return storedWheels.find((w) => w.id === id);
+}
+
+function roomHasPassword(roomId: string): boolean {
+  return Boolean(findStoredWheel(roomId)?.passwordHash);
+}
+
+function upsertStoredWheel(
+  wheel: Partial<StoredWheel> & { id: string },
+  passwordHashUpdate?: { set?: string; remove?: boolean }
+): StoredWheel | null {
   const id = normalizeId(wheel.id);
   if (!id) return null;
 
@@ -198,12 +270,20 @@ function upsertStoredWheel(wheel: Partial<StoredWheel> & { id: string }): Stored
   const hasExplicitOptions = Array.isArray(wheel.options);
   const options = hasExplicitOptions ? sanitizeOptions(wheel.options) : existing?.options || [];
 
+  let nextHash = existing?.passwordHash;
+  if (passwordHashUpdate?.remove) {
+    nextHash = undefined;
+  } else if (passwordHashUpdate?.set) {
+    nextHash = passwordHashUpdate.set;
+  }
+
   const next: StoredWheel = {
     id,
     title: String(wheel.title ?? existing?.title ?? id).trim().substring(0, 60) || id,
     options,
     spinDuration: Math.max(1000, Math.min(30000, Number(wheel.spinDuration ?? existing?.spinDuration ?? 6000) || 6000)),
     updatedAt: Number(wheel.updatedAt) || Date.now(),
+    ...(nextHash ? { passwordHash: nextHash } : {}),
   };
 
   if (existingIdx >= 0) {
@@ -216,14 +296,14 @@ function upsertStoredWheel(wheel: Partial<StoredWheel> & { id: string }): Stored
   return next;
 }
 
-// 2. ZENTRALER RAUM-SPEICHER (Passwortfrei für alle sichtbar)
+// 2. ZENTRALER RAUM-SPEICHER (Übersicht sichtbar, einzelne Räume optional passwortgeschützt)
 const SPIN_COOLDOWN_MS = 600;
 const rooms: Record<string, RoomData> = {};
 
 function getOrCreateRoom(roomName: string): string {
-  const cleanName = String(roomName).toLowerCase().trim();
+  const cleanName = normalizeId(roomName) || String(roomName).toLowerCase().trim();
   if (!rooms[cleanName]) {
-    const saved = storedWheels.find((w) => w.id === cleanName);
+    const saved = findStoredWheel(cleanName);
     rooms[cleanName] = {
       options: saved ? [...saved.options] : [],
       title: saved?.title,
@@ -241,6 +321,7 @@ interface ActiveRoomInfo {
   isOnline: boolean;
   title?: string;
   optionsCount: number;
+  hasPassword: boolean;
   lastResult: SpinResult | null;
 }
 
@@ -254,49 +335,67 @@ function getActiveRoomsMap(): Record<string, ActiveRoomInfo> {
   for (const roomName of allRoomNames) {
     const count = io.sockets.adapter.rooms.get(roomName)?.size || 0;
     const room = rooms[roomName];
-    const saved = storedWheels.find((w) => w.id === roomName);
+    const saved = findStoredWheel(roomName);
     map[roomName] = {
       clientsCount: count,
       isOnline: count > 0,
       title: room?.title || saved?.title || roomName,
       optionsCount: room?.options?.length || saved?.options?.length || 0,
+      hasPassword: Boolean(saved?.passwordHash),
       lastResult: room?.lastResult || null,
     };
   }
   return map;
 }
 
-const REMOTE_ADMINS_ROOM = '__remote_admins__';
-
 function broadcastActiveRooms() {
-  io.to(REMOTE_ADMINS_ROOM).emit('active_rooms_status', getActiveRoomsMap());
+  io.emit('active_rooms_status', getActiveRoomsMap());
 }
 
-// 3. SOCKET.IO REAL-TIME LOGIK (PC offen, Remote passwortgeschützt)
+// 3. SOCKET.IO REAL-TIME LOGIK (geschützte Räume verlangen gültiges Room-Token)
 io.on('connection', (socket: Socket) => {
   const time = () => new Date().toLocaleTimeString('de-DE');
   console.log(`[+] [${time()}] Gerät verbunden: ${socket.id}`);
 
   let currentRoom: string | null = null;
-  let isRemoteAdmin = false;
+  const unlockedRooms = new Set<string>();
 
-  socket.on('remote_auth', (data: any = {}) => {
+  const isAuthorizedForRoom = (roomName: string): boolean => {
+    if (!roomHasPassword(roomName)) return true;
+    return unlockedRooms.has(roomName);
+  };
+
+  socket.on('unlock_room', (data: any = {}) => {
+    const roomName = normalizeId(data?.room || '');
     const token = typeof data?.token === 'string' ? data.token : '';
-    if (isValidRemoteToken(token)) {
-      isRemoteAdmin = true;
-      socket.join(REMOTE_ADMINS_ROOM);
-      socket.emit('remote_auth_result', { ok: true });
-      socket.emit('active_rooms_status', getActiveRoomsMap());
+    if (!roomName) return;
+
+    if (!roomHasPassword(roomName) || isValidRoomToken(token, roomName)) {
+      unlockedRooms.add(roomName);
+      socket.emit('room_unlock_result', { ok: true, room: roomName });
+      const roomData = rooms[getOrCreateRoom(roomName)];
+      socket.emit('init_state', {
+        room: roomName,
+        title: roomData.title,
+        options: roomData.options,
+        hasPassword: roomHasPassword(roomName),
+        forcedMainTarget: roomData.forcedMainTarget,
+        clientsCount: io.sockets.adapter.rooms.get(roomName)?.size || 1,
+        lastResult: roomData.lastResult,
+      });
     } else {
-      isRemoteAdmin = false;
-      socket.leave(REMOTE_ADMINS_ROOM);
-      socket.emit('remote_auth_result', { ok: false, message: 'Sitzung abgelaufen. Bitte neu anmelden.' });
+      unlockedRooms.delete(roomName);
+      socket.emit('room_unlock_result', {
+        ok: false,
+        room: roomName,
+        message: 'Passwort oder Sitzung ungültig. Bitte neu entsperren.',
+      });
     }
   });
 
-  socket.on('remote_logout', () => {
-    isRemoteAdmin = false;
-    socket.leave(REMOTE_ADMINS_ROOM);
+  socket.on('lock_room', (data: any = {}) => {
+    const roomName = normalizeId(data?.room || '');
+    if (roomName) unlockedRooms.delete(roomName);
   });
 
   socket.on('join_room', (data: any = {}) => {
@@ -313,11 +412,16 @@ io.on('connection', (socket: Socket) => {
     currentRoom = roomName;
     socket.join(currentRoom);
 
-    if (data && Array.isArray(data.options) && data.options.length > 0) {
-      rooms[currentRoom].options = sanitizeOptions(data.options);
-    }
-    if (data && typeof data.title === 'string' && data.title.trim()) {
-      rooms[currentRoom].title = data.title.trim().substring(0, 60);
+    const isProtected = roomHasPassword(currentRoom);
+    const canModify = !isProtected || unlockedRooms.has(currentRoom);
+
+    if (canModify) {
+      if (data && Array.isArray(data.options) && data.options.length > 0 && rooms[currentRoom].options.length === 0) {
+        rooms[currentRoom].options = sanitizeOptions(data.options);
+      }
+      if (data && typeof data.title === 'string' && data.title.trim() && !rooms[currentRoom].title) {
+        rooms[currentRoom].title = data.title.trim().substring(0, 60);
+      }
     }
 
     const roomData = rooms[currentRoom];
@@ -327,7 +431,8 @@ io.on('connection', (socket: Socket) => {
       room: currentRoom,
       title: roomData.title,
       options: roomData.options,
-      forcedMainTarget: isRemoteAdmin ? roomData.forcedMainTarget : -1,
+      hasPassword: isProtected,
+      forcedMainTarget: canModify ? roomData.forcedMainTarget : -1,
       clientsCount: roomClientsCount,
       lastResult: roomData.lastResult,
     });
@@ -337,10 +442,6 @@ io.on('connection', (socket: Socket) => {
   });
 
   socket.on('get_active_rooms', () => {
-    if (!isRemoteAdmin) {
-      socket.emit('remote_auth_result', { ok: false, message: 'Passwort erforderlich.' });
-      return;
-    }
     socket.emit('active_rooms_status', getActiveRoomsMap());
   });
 
@@ -349,11 +450,14 @@ io.on('connection', (socket: Socket) => {
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
     const roomData = rooms[roomName];
+    const isProtected = roomHasPassword(roomName);
+    const canModify = !isProtected || unlockedRooms.has(roomName);
     socket.emit('init_state', {
       room: roomName,
       title: roomData.title,
       options: roomData.options,
-      forcedMainTarget: isRemoteAdmin ? roomData.forcedMainTarget : -1,
+      hasPassword: isProtected,
+      forcedMainTarget: canModify ? roomData.forcedMainTarget : -1,
       clientsCount: io.sockets.adapter.rooms.get(roomName)?.size || 1,
       lastResult: roomData.lastResult,
     });
@@ -363,6 +467,11 @@ io.on('connection', (socket: Socket) => {
     const targetRoom = data?.room ? String(data.room).toLowerCase().trim() : currentRoom;
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
+
+    if (!isAuthorizedForRoom(roomName)) {
+      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
+      return;
+    }
 
     if (data && typeof data.title === 'string' && data.title.trim()) {
       rooms[roomName].title = data.title.trim().substring(0, 60);
@@ -385,13 +494,14 @@ io.on('connection', (socket: Socket) => {
   });
 
   socket.on('set_forced_main_target', (data: any) => {
-    if (!isRemoteAdmin) {
-      socket.emit('remote_auth_result', { ok: false, message: 'Passwort erforderlich.' });
-      return;
-    }
     const targetRoom = data?.room ? String(data.room).toLowerCase().trim() : currentRoom;
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
+
+    if (!isAuthorizedForRoom(roomName)) {
+      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
+      return;
+    }
 
     if (data && typeof data.targetIndex === 'number') {
       rooms[roomName].forcedMainTarget = data.targetIndex;
@@ -429,13 +539,15 @@ io.on('connection', (socket: Socket) => {
   });
 
   socket.on('remote_spin', (data: any = {}) => {
-    if (!isRemoteAdmin) {
-      socket.emit('remote_auth_result', { ok: false, message: 'Passwort erforderlich.' });
-      return;
-    }
     const targetRoom = data?.room ? String(data.room).toLowerCase().trim() : currentRoom;
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
+
+    if (!isAuthorizedForRoom(roomName)) {
+      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
+      return;
+    }
+
     const roomData = rooms[roomName];
     const now = Date.now();
 
@@ -457,13 +569,15 @@ io.on('connection', (socket: Socket) => {
   });
 
   socket.on('trigger_sfx', (data: any = {}) => {
-    if (!isRemoteAdmin) {
-      socket.emit('remote_auth_result', { ok: false, message: 'Passwort erforderlich.' });
-      return;
-    }
     const targetRoom = data?.room ? String(data.room).toLowerCase().trim() : currentRoom;
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
+
+    if (!isAuthorizedForRoom(roomName)) {
+      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
+      return;
+    }
+
     io.to(roomName).emit('trigger_sfx', data);
   });
 
@@ -478,8 +592,20 @@ io.on('connection', (socket: Socket) => {
   });
 });
 
-// 4. REST API (Auth für Remote + Rad-Speicher)
-app.post('/api/remote-auth', (req: Request, res: Response) => {
+// 4. REST API (Raum-Unlock pro Rad + Rad-Speicher ohne Hash-Leak)
+app.post('/api/rooms/:id/unlock', (req: Request, res: Response) => {
+  const roomId = normalizeId(req.params.id);
+  if (!roomId) {
+    res.status(400).json({ ok: false, error: 'Ungültige Raum-ID.' });
+    return;
+  }
+
+  const saved = findStoredWheel(roomId);
+  if (!saved || !saved.passwordHash) {
+    res.json({ ok: true, hasPassword: false, room: roomId });
+    return;
+  }
+
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   if (!checkRateLimit(ip)) {
     res.status(429).json({ ok: false, error: 'Zu viele Versuche. Bitte kurz warten.' });
@@ -487,33 +613,31 @@ app.post('/api/remote-auth', (req: Request, res: Response) => {
   }
 
   const password = String(req.body?.password ?? '');
-  if (!verifyPassword(password)) {
+  if (!verifyWheelPassword(password, saved.passwordHash)) {
     res.status(401).json({ ok: false, error: 'Falsches Passwort.' });
     return;
   }
 
   loginAttempts.delete(ip);
-  const token = createRemoteToken();
-  res.json({ ok: true, token });
+  const token = createRoomToken(roomId);
+  res.json({ ok: true, hasPassword: true, room: roomId, token });
 });
 
-app.post('/api/remote-logout', (req: Request, res: Response) => {
+app.post('/api/rooms/:id/lock', (req: Request, res: Response) => {
+  const roomId = normalizeId(req.params.id);
   const token = extractRequestToken(req);
-  if (token) validRemoteTokens.delete(token);
+  if (token && (!roomId || isValidRoomToken(token, roomId))) {
+    validRoomTokens.delete(token);
+  }
   res.json({ ok: true });
 });
 
-app.get('/api/active-rooms', (req: Request, res: Response) => {
-  const token = extractRequestToken(req);
-  if (!isValidRemoteToken(token)) {
-    res.status(401).json({ error: 'Passwort erforderlich.' });
-    return;
-  }
+app.get('/api/active-rooms', (_req: Request, res: Response) => {
   res.json(getActiveRoomsMap());
 });
 
 app.get('/api/wheels', (_req: Request, res: Response) => {
-  res.json(storedWheels);
+  res.json(storedWheels.map(toPublicWheel));
 });
 
 app.post('/api/wheels', (req: Request, res: Response) => {
@@ -523,25 +647,82 @@ app.post('/api/wheels', (req: Request, res: Response) => {
     return;
   }
 
-  const saved = upsertStoredWheel({
-    id: body.id,
-    title: body.title,
-    options: body.options,
-    spinDuration: body.spinDuration,
-    updatedAt: body.updatedAt,
-  });
+  const roomId = normalizeId(body.id);
+  if (!roomId) {
+    res.status(400).json({ error: 'Ungültige Raum-ID.' });
+    return;
+  }
+
+  const existing = findStoredWheel(roomId);
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const reqToken = extractRequestToken(req);
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  const newPasswordRaw = typeof body.newPassword === 'string' ? body.newPassword.trim() : '';
+  const removePassword = body.removePassword === true;
+
+  if (newPasswordRaw.length > 128) {
+    res.status(400).json({ error: 'Passwort ist zu lang (max. 128 Zeichen).' });
+    return;
+  }
+
+  // Wenn das Rad bereits geschützt ist, vor Änderungen / Passwortwechsel prüfen
+  if (existing?.passwordHash) {
+    const tokenOk = isValidRoomToken(reqToken, roomId);
+    let pwOk = false;
+    if (!tokenOk && currentPassword) {
+      if (!checkRateLimit(ip)) {
+        res.status(429).json({ ok: false, error: 'Zu viele Versuche. Bitte kurz warten.' });
+        return;
+      }
+      pwOk = verifyWheelPassword(currentPassword, existing.passwordHash);
+      if (pwOk) loginAttempts.delete(ip);
+    }
+
+    if (!tokenOk && !pwOk) {
+      res.status(401).json({
+        ok: false,
+        code: 'PASSWORD_REQUIRED',
+        error: currentPassword ? 'Falsches Passwort.' : 'Passwort für dieses Rad erforderlich.',
+      });
+      return;
+    }
+  }
+
+  let passwordHashUpdate: { set?: string; remove?: boolean } | undefined;
+  let issuedToken: string | undefined;
+
+  if (removePassword) {
+    passwordHashUpdate = { remove: true };
+    revokeRoomTokensForRoom(roomId);
+  } else if (newPasswordRaw.length > 0) {
+    passwordHashUpdate = { set: hashWheelPassword(newPasswordRaw) };
+    revokeRoomTokensForRoom(roomId);
+    issuedToken = createRoomToken(roomId);
+  }
+
+  const saved = upsertStoredWheel(
+    {
+      id: roomId,
+      title: body.title,
+      options: body.options,
+      spinDuration: body.spinDuration,
+      updatedAt: body.updatedAt,
+    },
+    passwordHashUpdate
+  );
 
   if (!saved) {
     res.status(400).json({ error: 'Ungültige Raum-ID.' });
     return;
   }
 
+  const publicSaved = toPublicWheel(saved);
   const roomName = getOrCreateRoom(saved.id);
   rooms[roomName].title = saved.title;
   rooms[roomName].options = [...saved.options];
   rooms[roomName].spinDuration = saved.spinDuration;
 
-  io.emit('wheels_updated', { wheel: saved, clientId: body.clientId });
+  io.emit('wheels_updated', { wheel: publicSaved, clientId: body.clientId });
   io.to(roomName).emit('update_options', {
     room: roomName,
     title: saved.title,
@@ -551,7 +732,11 @@ app.post('/api/wheels', (req: Request, res: Response) => {
   });
   broadcastActiveRooms();
 
-  res.json({ ok: true, wheel: saved });
+  res.json({
+    ok: true,
+    wheel: publicSaved,
+    ...(issuedToken ? { roomToken: issuedToken } : {}),
+  });
 });
 
 app.delete('/api/wheels/:id', (req: Request, res: Response) => {
@@ -561,9 +746,40 @@ app.delete('/api/wheels/:id', (req: Request, res: Response) => {
     return;
   }
 
+  const existing = findStoredWheel(id);
+  if (existing?.passwordHash) {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const reqToken = extractRequestToken(req);
+    const headerPw = typeof req.headers['x-room-password'] === 'string' ? req.headers['x-room-password'] : '';
+    const bodyPw = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const pw = headerPw || bodyPw;
+
+    const tokenOk = isValidRoomToken(reqToken, id);
+    let pwOk = false;
+    if (!tokenOk && pw) {
+      if (!checkRateLimit(ip)) {
+        res.status(429).json({ ok: false, error: 'Zu viele Versuche. Bitte kurz warten.' });
+        return;
+      }
+      pwOk = verifyWheelPassword(pw, existing.passwordHash);
+      if (pwOk) loginAttempts.delete(ip);
+    }
+
+    if (!tokenOk && !pwOk) {
+      res.status(401).json({
+        ok: false,
+        code: 'PASSWORD_REQUIRED',
+        error: pw ? 'Falsches Passwort.' : 'Passwort zum Löschen erforderlich.',
+      });
+      return;
+    }
+  }
+
   const prevLen = storedWheels.length;
   storedWheels = storedWheels.filter((w) => w.id !== id);
   if (storedWheels.length !== prevLen) {
+    revokeRoomTokensForRoom(id);
+    delete rooms[id];
     saveWheelsToDisk();
     io.emit('wheel_deleted', { id });
     broadcastActiveRooms();
@@ -640,7 +856,7 @@ app.get('/', (_req: Request, res: Response) => {
   }
 });
 
-app.use(express.static(__dirname));
+app.use(express.static(path.join(__dirname, 'public')));
 
 // 6. SERVER START & SHUTDOWN
 const PORT = parseInt(process.env.PORT || '3000', 10);

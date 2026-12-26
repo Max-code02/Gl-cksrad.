@@ -325,6 +325,25 @@
             text-overflow: ellipsis;
         }
 
+        .room-lock-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            font-size: 0.72rem;
+            font-weight: 600;
+            color: var(--warn);
+            background: var(--warn-soft);
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            padding: 0.08rem 0.4rem;
+            border-radius: 5px;
+            flex-shrink: 0;
+        }
+
+        .room-lock-badge .icon {
+            width: 11px;
+            height: 11px;
+        }
+
         .room-meta {
             font-size: 0.8rem;
             color: var(--ink-muted);
@@ -763,25 +782,8 @@
             </div>
         </header>
 
-        <!-- PASSWORTSCHUTZ -->
-        <div id="authGate" class="lock-screen">
-            <section class="card lock-card">
-                <div>
-                    <h2 class="section-title" style="font-size: 1.25rem;">Passwort eingeben</h2>
-                    <p style="font-size: 0.86rem; color: var(--ink-muted); margin-top: 0.25rem;">
-                        Bitte entsperren, um alle Räume zu sehen und zu steuern.
-                    </p>
-                </div>
-                <form id="authForm" style="display: flex; flex-direction: column; gap: 0.75rem;">
-                    <input type="password" id="authPasswordInput" class="input" placeholder="Passwort / PIN" autocomplete="current-password" required>
-                    <div id="authError" class="lock-error"></div>
-                    <button id="authSubmitBtn" class="btn btn-primary" type="submit" style="width: 100%;">Entsperren</button>
-                </form>
-            </section>
-        </div>
-
-        <!-- 1. RAUM-AUSWAHL (ALLE RÄUME NACH LOGIN SICHTBAR) -->
-        <div id="roomSelectView" style="display: none;">
+        <!-- 1. RAUM-AUSWAHL (ALLE RÄUME SICHTBAR, EINZELNE RÄUME OPTIONAL GESCHÜTZT) -->
+        <div id="roomSelectView" style="display: flex;">
             <section class="card">
                 <div class="section-head">
                     <h2 class="section-title">Alle Räume</h2>
@@ -902,9 +904,33 @@
                     <label class="form-label" for="mobileOptionsTextarea">Optionen (eine pro Zeile)</label>
                     <textarea id="mobileOptionsTextarea" class="textarea" required></textarea>
                 </div>
+                <div>
+                    <label class="form-label" for="mobilePasswordInput">Passwort (optional)</label>
+                    <input type="password" id="mobilePasswordInput" class="input" placeholder="Leer lassen = kein Passwort" autocomplete="new-password" maxlength="128">
+                </div>
                 <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.25rem;">
                     <button type="button" id="btnCloseMobileModal" class="btn" onclick="if(window.closeMobileModal)window.closeMobileModal()">Abbrechen</button>
                     <button type="submit" class="btn btn-primary">Speichern</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL: PASSWORT FÜR GESCHÜTZTEN RAUM -->
+    <div id="roomPasswordModal" class="modal-overlay">
+        <div class="modal-card">
+            <div>
+                <h3 id="roomPasswordTitle" class="section-title" style="font-size: 1.2rem;">Passwort eingeben</h3>
+                <p id="roomPasswordDesc" style="font-size: 0.85rem; color: var(--ink-muted); margin-top: 0.25rem;">
+                    Dieser Raum ist mit einem Passwort geschützt.
+                </p>
+            </div>
+            <form id="roomPasswordForm" style="display: flex; flex-direction: column; gap: 0.7rem;">
+                <input type="password" id="roomPasswordInput" class="input" placeholder="Passwort" autocomplete="current-password" required maxlength="128">
+                <div id="roomPasswordError" class="lock-error"></div>
+                <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+                    <button type="button" id="btnCancelRoomPassword" class="btn">Abbrechen</button>
+                    <button type="submit" id="btnSubmitRoomPassword" class="btn btn-primary">Entsperren</button>
                 </div>
             </form>
         </div>

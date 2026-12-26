@@ -9,6 +9,7 @@ import {
   saveWheelToFirebase,
   deleteWheelFromFirebase,
   subscribeToWheels,
+  unlockRoomPassword,
 } from './firebase.ts';
 
 // --- SVG ICONS (minimal, consistent stroke icons) ---
@@ -17,6 +18,7 @@ const ICONS = {
   trash: `<svg class="icon" style="width:15px;height:15px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
   edit: `<svg class="icon" style="width:15px;height:15px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
   play: `<svg class="icon" style="width:15px;height:15px;" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+  lock: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
 };
 
 // --- WEB AUDIO SYNTHESIZER ---
@@ -243,6 +245,10 @@ let saveTimer: number | null = null;
 let isSavingPending = false;
 let lastLocalEditAt = 0;
 let sortableInstance: any = null;
+// In-memory room unlock tokens only (never persisted in localStorage)
+const roomTokens = new Map<string, string>();
+let pendingPasswordCallback: ((token: string) => void) | null = null;
+let pendingPasswordRoomId = '';
 
 const config = {
   _focusState: -1,
@@ -304,12 +310,57 @@ function applySaveResult(status: SaveStatus) {
   else setSaveStatus('error');
 }
 
+function updateLockBadge() {
+  const badge = $('activeWheelLockBadge');
+  if (badge) {
+    badge.style.display = currentWheel.hasPassword ? 'inline-flex' : 'none';
+  }
+}
+
+function openPasswordPrompt(
+  roomId: string,
+  title: string,
+  desc: string,
+  onUnlocked: (token: string) => void
+) {
+  const modal = $('passwordPromptModal');
+  const titleEl = $('passwordPromptTitle');
+  const descEl = $('passwordPromptDesc');
+  const input = $('passwordPromptInput') as HTMLInputElement | null;
+  const errEl = $('passwordPromptError');
+  if (!modal) return;
+
+  pendingPasswordRoomId = roomId.toLowerCase();
+  pendingPasswordCallback = onUnlocked;
+  if (titleEl) titleEl.textContent = title;
+  if (descEl) descEl.textContent = desc;
+  if (errEl) errEl.textContent = '';
+  if (input) input.value = '';
+  modal.classList.add('active');
+  modal.style.display = 'flex';
+  window.setTimeout(() => input?.focus(), 40);
+}
+
+function closePasswordPrompt() {
+  const modal = $('passwordPromptModal');
+  if (modal) {
+    modal.classList.remove('active');
+    modal.style.display = 'none';
+  }
+  pendingPasswordCallback = null;
+  pendingPasswordRoomId = '';
+}
+
 function scheduleAutoSave(immediate = false) {
   const now = Date.now();
   lastLocalEditAt = now;
   currentWheel.updatedAt = now;
   updateLocalWheelArray(currentWheel);
-  saveWheelLocally(currentWheel); // Save immediately at 0ms so nothing can revert it
+  const token = roomTokens.get(currentWheel.id);
+  const canPersistLocally = !currentWheel.hasPassword || Boolean(token);
+  if (canPersistLocally) {
+    saveWheelLocally(currentWheel); // Save immediately at 0ms so nothing can revert it
+  }
   syncRoomOptions();
   isSavingPending = true;
   setSaveStatus('saving');
@@ -325,10 +376,38 @@ function scheduleAutoSave(immediate = false) {
       ...currentWheel,
       options: [...currentWheel.options],
     };
-    const result = await saveWheelToFirebase(snapshotToSave);
+    const result = await saveWheelToFirebase(snapshotToSave, {
+      roomToken: roomTokens.get(snapshotToSave.id),
+    });
+
+    if (result.passwordRequired) {
+      isSavingPending = false;
+      setSaveStatus('error', 'Passwort nötig');
+      if (immediate) {
+        openPasswordPrompt(
+          snapshotToSave.id,
+          `Passwort für „${snapshotToSave.title}“`,
+          'Bitte Passwort eingeben, um Änderungen zu speichern.',
+          (newToken) => {
+            roomTokens.set(snapshotToSave.id, newToken);
+            if (socket && socket.connected) {
+              socket.emit('unlock_room', { room: snapshotToSave.id, token: newToken });
+            }
+            scheduleAutoSave(true);
+          }
+        );
+      }
+      return;
+    }
+
+    if (result.roomToken) {
+      roomTokens.set(result.wheel.id, result.roomToken);
+    }
     if (result.wheel.updatedAt && result.wheel.updatedAt > (currentWheel.updatedAt || 0)) {
       currentWheel.updatedAt = result.wheel.updatedAt;
     }
+    currentWheel.hasPassword = Boolean(result.wheel.hasPassword);
+    updateLockBadge();
     updateLocalWheelArray(result.wheel);
     isSavingPending = saveTimer !== null;
     applySaveResult(result.status);
@@ -407,6 +486,7 @@ function init() {
         config.spinDuration = currentWheel.spinDuration || 6000;
         const titleEl = $('activeWheelTitle');
         if (titleEl) titleEl.textContent = currentWheel.title;
+        updateLockBadge();
         updateDurationUI(config.spinDuration);
         renderOptionsList(false);
         drawWheel();
@@ -425,6 +505,7 @@ function init() {
       config.spinDuration = currentWheel.spinDuration || 6000;
       const titleEl = $('activeWheelTitle');
       if (titleEl) titleEl.textContent = currentWheel.title;
+      updateLockBadge();
       updateDurationUI(config.spinDuration);
       renderOptionsList(false);
       drawWheel();
@@ -435,12 +516,18 @@ function init() {
   if (socket) {
     const joinCurrentRoom = () => {
       if (currentWheel) {
+        const token = roomTokens.get(currentWheel.id);
+        if (token) {
+          socket.emit('unlock_room', { room: currentWheel.id, token });
+        }
         socket.emit('join_room', {
           roomName: currentWheel.id,
           title: currentWheel.title,
           options: currentWheel.options,
         });
-        syncRoomOptions();
+        if (!currentWheel.hasPassword || token) {
+          syncRoomOptions();
+        }
       }
     };
 
@@ -520,10 +607,19 @@ function init() {
         config.spinDuration = currentWheel.spinDuration || 6000;
         const titleEl = $('activeWheelTitle');
         if (titleEl) titleEl.textContent = currentWheel.title;
+        updateLockBadge();
         updateDurationUI(config.spinDuration);
         renderOptionsList(false);
         drawWheel();
       }
+    });
+
+    socket.on('wheel_deleted', (data: any) => {
+      const deletedId = String(data?.id || '').toLowerCase();
+      if (!deletedId) return;
+      roomTokens.delete(deletedId);
+      allWheels = allWheels.filter((w) => w.id !== deletedId);
+      renderHubView();
     });
   }
 }
@@ -589,7 +685,10 @@ function renderHubView() {
 
     card.innerHTML = `
       <div>
-        <h3 class="wheel-card-title">${escapeHtml(wheel.title)}</h3>
+        <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+          <h3 class="wheel-card-title">${escapeHtml(wheel.title)}</h3>
+          ${wheel.hasPassword ? `<span class="lock-badge">${ICONS.lock}<span>Geschützt</span></span>` : ''}
+        </div>
         <div class="wheel-card-meta" style="margin-top: 0.2rem;">
           <span>${wheel.options.length} Optionen</span>
           <span>·</span>
@@ -635,14 +734,21 @@ function openWheel(wheel: WheelData) {
   if (hubView) hubView.style.display = 'none';
   if (wheelView) wheelView.style.display = 'flex';
   if (title) title.textContent = wheel.title;
+  updateLockBadge();
 
   const url = new URL(window.location.href);
   url.searchParams.set('wheel', wheel.id);
   window.history.replaceState({}, '', url.toString());
 
   if (socket && socket.connected) {
+    const token = roomTokens.get(wheel.id);
+    if (token) {
+      socket.emit('unlock_room', { room: wheel.id, token });
+    }
     socket.emit('join_room', { roomName: wheel.id, title: wheel.title, options: wheel.options });
-    syncRoomOptions();
+    if (!wheel.hasPassword || token) {
+      syncRoomOptions();
+    }
   }
 
   activeIndex = -1;
@@ -678,10 +784,17 @@ function openWheelModal(wheelToEdit?: WheelData) {
   const idInput = $('wheelIdInput') as HTMLInputElement;
   const optText = $('wheelOptionsTextarea') as HTMLTextAreaElement;
   const durInput = $('wheelDurationInput') as HTMLInputElement;
+  const pwInput = $('wheelPasswordInput') as HTMLInputElement | null;
+  const pwHint = $('wheelPasswordHint');
+  const removePwRow = $('wheelRemovePasswordRow');
+  const removePwCheck = $('wheelRemovePasswordCheckbox') as HTMLInputElement | null;
 
   if (!modal) return;
   modal.classList.add('active');
   modal.style.display = 'flex';
+
+  if (pwInput) pwInput.value = '';
+  if (removePwCheck) removePwCheck.checked = false;
 
   if (wheelToEdit) {
     editingWheelId = wheelToEdit.id;
@@ -693,6 +806,13 @@ function openWheelModal(wheelToEdit?: WheelData) {
     }
     if (optText) optText.value = wheelToEdit.options.join('\n');
     if (durInput) durInput.value = String(Math.round((wheelToEdit.spinDuration || 6000) / 1000));
+    if (wheelToEdit.hasPassword) {
+      if (pwHint) pwHint.textContent = 'Aktuell geschützt – leer lassen, um das Passwort zu behalten.';
+      if (removePwRow) removePwRow.style.display = 'inline-flex';
+    } else {
+      if (pwHint) pwHint.textContent = 'Optional – schützt Remote-Steuerung und Änderungen an diesem Rad.';
+      if (removePwRow) removePwRow.style.display = 'none';
+    }
   } else {
     editingWheelId = null;
     if (title) title.textContent = 'Neues Glücksrad';
@@ -703,6 +823,8 @@ function openWheelModal(wheelToEdit?: WheelData) {
     }
     if (optText) optText.value = '10 Punkte\n20 Punkte\nPopcorn (groß)\n5 Punkte\nNiete';
     if (durInput) durInput.value = '6';
+    if (pwHint) pwHint.textContent = 'Optional – schützt Remote-Steuerung und Änderungen an diesem Rad.';
+    if (removePwRow) removePwRow.style.display = 'none';
   }
 }
 
@@ -724,12 +846,17 @@ async function handleSaveWheelForm(e: SubmitEvent) {
   const idInput = $('wheelIdInput') as HTMLInputElement;
   const optText = $('wheelOptionsTextarea') as HTMLTextAreaElement;
   const durInput = $('wheelDurationInput') as HTMLInputElement;
+  const pwInput = $('wheelPasswordInput') as HTMLInputElement | null;
+  const removePwCheck = $('wheelRemovePasswordCheckbox') as HTMLInputElement | null;
 
   const title = titleInput?.value.trim() || 'Mein Glücksrad';
   const rawId = (editingWheelId || idInput?.value || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'rad-' + Date.now();
   const lines = (optText?.value || '').split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
   const options = lines.length > 0 ? lines : ['Option 1', 'Option 2', 'Option 3'];
   const durationSec = Math.max(1, Math.min(30, parseFloat(durInput?.value || '6') || 6));
+  const removePassword = Boolean(removePwCheck?.checked);
+  const newPassword = removePassword ? '' : (pwInput?.value || '').trim();
+  const existing = allWheels.find((w) => w.id === rawId);
 
   const newWheel: WheelData = {
     id: rawId,
@@ -737,16 +864,49 @@ async function handleSaveWheelForm(e: SubmitEvent) {
     options,
     spinDuration: durationSec * 1000,
     updatedAt: Date.now(),
+    hasPassword: removePassword ? false : newPassword ? true : Boolean(existing?.hasPassword),
   };
 
-  lastLocalEditAt = Date.now();
-  setSaveStatus('saving');
-  const res = await saveWheelToFirebase(newWheel);
-  updateLocalWheelArray(res.wheel);
-  closeWheelModal();
-  openWheel(res.wheel);
-  applySaveResult(res.status);
-  renderHubView();
+  const runSubmit = async (token?: string) => {
+    lastLocalEditAt = Date.now();
+    setSaveStatus('saving');
+    const res = await saveWheelToFirebase(newWheel, {
+      newPassword: newPassword || undefined,
+      removePassword,
+      roomToken: token ?? roomTokens.get(rawId),
+    });
+
+    if (res.passwordRequired) {
+      setSaveStatus('error', 'Passwort nötig');
+      openPasswordPrompt(
+        rawId,
+        `Passwort für „${title}“`,
+        'Bitte das aktuelle Passwort eingeben, um dieses Rad zu ändern.',
+        (unlockedToken) => {
+          roomTokens.set(rawId, unlockedToken);
+          runSubmit(unlockedToken);
+        }
+      );
+      return;
+    }
+
+    if (removePassword) {
+      roomTokens.delete(rawId);
+    } else if (res.roomToken) {
+      roomTokens.set(res.wheel.id, res.roomToken);
+      if (socket && socket.connected) {
+        socket.emit('unlock_room', { room: res.wheel.id, token: res.roomToken });
+      }
+    }
+
+    updateLocalWheelArray(res.wheel);
+    closeWheelModal();
+    openWheel(res.wheel);
+    applySaveResult(res.status);
+    renderHubView();
+  };
+
+  await runSubmit();
 }
 
 // --- DURATION ---
@@ -1574,12 +1734,28 @@ function setupEventListeners() {
       } else if (action === 'delete') {
         if (id === DEFAULT_PRESET_WHEEL.id) return;
         if (confirm(`Glücksrad "${wheel.title}" wirklich löschen?`)) {
-          deleteWheelFromFirebase(id);
-          allWheels = allWheels.filter((w) => w.id !== id);
-          if (currentWheel.id === id) {
-            currentWheel = { ...DEFAULT_PRESET_WHEEL, options: [...DEFAULT_PRESET_WHEEL.options] };
-          }
-          renderHubView();
+          const performDelete = async (token?: string) => {
+            const delRes = await deleteWheelFromFirebase(id, { roomToken: token ?? roomTokens.get(id) });
+            if (delRes.passwordRequired) {
+              openPasswordPrompt(
+                id,
+                `Passwort für „${wheel.title}“`,
+                'Bitte Passwort eingeben, um dieses Rad zu löschen.',
+                (unlockedToken) => {
+                  roomTokens.set(id, unlockedToken);
+                  performDelete(unlockedToken);
+                }
+              );
+              return;
+            }
+            roomTokens.delete(id);
+            allWheels = allWheels.filter((w) => w.id !== id);
+            if (currentWheel.id === id) {
+              currentWheel = { ...DEFAULT_PRESET_WHEEL, options: [...DEFAULT_PRESET_WHEEL.options] };
+            }
+            renderHubView();
+          };
+          performDelete();
         }
       }
     });
@@ -1636,6 +1812,35 @@ function setupEventListeners() {
     if (e.target === $('wheelModal')) closeWheelModal();
   });
   $('wheelForm')?.addEventListener('submit', handleSaveWheelForm as any);
+
+  $('btnCancelPasswordPrompt')?.addEventListener('click', closePasswordPrompt);
+  $('passwordPromptModal')?.addEventListener('click', (e) => {
+    if (e.target === $('passwordPromptModal')) closePasswordPrompt();
+  });
+  $('passwordPromptForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('passwordPromptInput') as HTMLInputElement | null;
+    const errEl = $('passwordPromptError');
+    const submitBtn = $('btnSubmitPasswordPrompt') as HTMLButtonElement | null;
+    const pw = input?.value || '';
+    if (!pw || !pendingPasswordRoomId) return;
+
+    if (errEl) errEl.textContent = '';
+    if (submitBtn) submitBtn.disabled = true;
+    const res = await unlockRoomPassword(pendingPasswordRoomId, pw);
+    if (submitBtn) submitBtn.disabled = false;
+
+    if (res.ok) {
+      const cb = pendingPasswordCallback;
+      const token = res.token || '';
+      if (token) roomTokens.set(pendingPasswordRoomId, token);
+      closePasswordPrompt();
+      cb?.(token);
+    } else {
+      if (errEl) errEl.textContent = res.error || 'Falsches Passwort.';
+      input?.select();
+    }
+  });
 
   $('addForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1745,6 +1950,7 @@ function setupEventListeners() {
     if (e.code === 'Escape') {
       closeModal();
       closeWheelModal();
+      closePasswordPrompt();
     }
   });
 }

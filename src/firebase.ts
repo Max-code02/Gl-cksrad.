@@ -21,6 +21,14 @@ export interface WheelData {
   options: string[];
   spinDuration: number; // in milliseconds
   updatedAt?: number;
+  hasPassword?: boolean;
+}
+
+export interface WheelPasswordOptions {
+  newPassword?: string;
+  removePassword?: boolean;
+  currentPassword?: string;
+  roomToken?: string;
 }
 
 export interface SpinResult {
@@ -36,6 +44,8 @@ export interface SaveResult {
   status: SaveStatus;
   error?: string;
   wheel: WheelData;
+  roomToken?: string;
+  passwordRequired?: boolean;
 }
 
 export const DEFAULT_PRESET_WHEEL: WheelData = {
@@ -101,6 +111,7 @@ function normalizeWheel(raw: any, fallbackId?: string): WheelData | null {
     options,
     spinDuration: Math.max(1000, Math.min(30000, Number(raw?.spinDuration) || 6000)),
     updatedAt: toTimestamp(raw?.updatedAt),
+    hasPassword: Boolean(raw?.hasPassword),
   };
 }
 
@@ -138,10 +149,12 @@ function mergeWheelLists(...lists: WheelData[][]): WheelData[] {
 export function saveWheelLocally(wheel: WheelData): boolean {
   const local = getLocalWheels();
   const stamped: WheelData = {
-    ...wheel,
     id: wheel.id.toLowerCase().trim().replace(/[^a-z0-9_-]/g, ''),
+    title: wheel.title,
     options: wheel.options.map((o) => String(o).trim()).filter((o) => o.length > 0),
+    spinDuration: Math.max(1000, Math.min(30000, Number(wheel.spinDuration) || 6000)),
     updatedAt: wheel.updatedAt || Date.now(),
+    hasPassword: Boolean(wheel.hasPassword),
   };
   if (!stamped.id) return false;
   const existingIdx = local.findIndex((w) => w.id === stamped.id);
@@ -226,39 +239,80 @@ export async function fetchAllWheels(): Promise<WheelData[]> {
   return merged;
 }
 
-// Save wheel reliably to LocalStorage, Server API, and Firestore with honest status
-export async function saveWheelToFirebase(wheel: WheelData): Promise<SaveResult> {
+// Save wheel reliably to Server API (validating optional per-wheel password), LocalStorage, and Firestore
+export async function saveWheelToFirebase(wheel: WheelData, auth?: WheelPasswordOptions): Promise<SaveResult> {
   const stamped: WheelData = {
     id: wheel.id.toLowerCase().trim().replace(/[^a-z0-9_-]/g, ''),
     title: wheel.title.trim() || wheel.id,
     options: wheel.options.map((o) => String(o).trim()).filter((o) => o.length > 0),
     spinDuration: Math.max(1000, Math.min(30000, Number(wheel.spinDuration) || 6000)),
     updatedAt: Date.now(),
+    hasPassword: Boolean(wheel.hasPassword),
   };
 
   if (!stamped.id) {
     return { status: 'error', error: 'Ungültige Rad-ID', wheel: stamped };
   }
 
-  // 1. LocalStorage (sofortige Offline-Sicherung)
-  const localOk = saveWheelLocally(stamped);
-
-  // 2. Server REST API (zuverlässig auf localhost & Render, unabhängig von Firebase-Regeln)
+  // 1. Server REST API (autoritative Prüfung & scrypt-Passworthashing)
   let serverOk = false;
+  let issuedRoomToken: string | undefined;
+  let serverError: string | undefined;
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth?.roomToken) {
+      headers.Authorization = `Bearer ${auth.roomToken}`;
+    }
+    const payload: Record<string, unknown> = {
+      ...stamped,
+      clientId: CLIENT_ID,
+    };
+    if (typeof auth?.newPassword === 'string' && auth.newPassword.trim()) {
+      payload.newPassword = auth.newPassword.trim();
+    }
+    if (auth?.removePassword) {
+      payload.removePassword = true;
+    }
+    if (typeof auth?.currentPassword === 'string' && auth.currentPassword) {
+      payload.currentPassword = auth.currentPassword;
+    }
+
     const res = await fetch('/api/wheels', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...stamped, clientId: CLIENT_ID }),
+      headers,
+      body: JSON.stringify(payload),
     });
-    serverOk = res.ok;
+    const data = await res.json().catch(() => ({}));
+
+    if (res.status === 401 || res.status === 429) {
+      return {
+        status: 'error',
+        passwordRequired: res.status === 401,
+        error: data?.error || 'Passwort erforderlich.',
+        wheel: stamped,
+      };
+    }
+
+    if (res.ok && data?.wheel) {
+      serverOk = true;
+      stamped.hasPassword = Boolean(data.wheel.hasPassword);
+      stamped.updatedAt = Number(data.wheel.updatedAt) || stamped.updatedAt;
+      if (typeof data.roomToken === 'string' && data.roomToken) {
+        issuedRoomToken = data.roomToken;
+      }
+    } else if (!res.ok) {
+      serverError = data?.error || 'Serverfehler beim Speichern.';
+    }
   } catch {
     serverOk = false;
   }
 
-  // 3. Firestore Cloud-Sync (numeric updatedAt for consistent cross-source comparison)
+  // 2. LocalStorage (nur öffentliche Felder, niemals Passwörter!)
+  const localOk = saveWheelLocally(stamped);
+
+  // 3. Firestore Cloud-Sync (nur öffentliche Felder, niemals Passwörter!)
   let cloudOk = false;
-  let lastError: string | undefined;
+  let lastError: string | undefined = serverError;
   try {
     const docRef = doc(db, 'wheels', stamped.id);
     await setDoc(
@@ -269,6 +323,7 @@ export async function saveWheelToFirebase(wheel: WheelData): Promise<SaveResult>
         options: stamped.options,
         spinDuration: stamped.spinDuration,
         updatedAt: stamped.updatedAt,
+        hasPassword: Boolean(stamped.hasPassword),
       },
       { merge: true }
     );
@@ -278,10 +333,10 @@ export async function saveWheelToFirebase(wheel: WheelData): Promise<SaveResult>
   }
 
   if (cloudOk) {
-    return { status: 'cloud', wheel: stamped };
+    return { status: 'cloud', wheel: stamped, roomToken: issuedRoomToken };
   }
   if (serverOk) {
-    return { status: 'server', error: lastError, wheel: stamped };
+    return { status: 'server', error: lastError, wheel: stamped, roomToken: issuedRoomToken };
   }
   if (localOk) {
     return { status: 'local', error: lastError, wheel: stamped };
@@ -289,19 +344,70 @@ export async function saveWheelToFirebase(wheel: WheelData): Promise<SaveResult>
   return { status: 'error', error: lastError || 'Speichern fehlgeschlagen', wheel: stamped };
 }
 
-// Delete wheel from LocalStorage, Server API, and Firestore
-export async function deleteWheelFromFirebase(id: string): Promise<boolean> {
+export async function unlockRoomPassword(
+  roomId: string,
+  password: string
+): Promise<{ ok: boolean; hasPassword?: boolean; token?: string; error?: string }> {
+  const cleanId = roomId.toLowerCase().trim().replace(/[^a-z0-9_-]/g, '');
+  if (!cleanId) return { ok: false, error: 'Ungültige Raum-ID.' };
+  try {
+    const res = await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      return { ok: true, hasPassword: Boolean(data.hasPassword), token: data.token };
+    }
+    return { ok: false, error: data?.error || 'Falsches Passwort.' };
+  } catch {
+    return { ok: false, error: 'Verbindung fehlgeschlagen.' };
+  }
+}
+
+export async function lockRoomToken(roomId: string, token?: string): Promise<void> {
+  if (!token) return;
+  const cleanId = roomId.toLowerCase().trim().replace(/[^a-z0-9_-]/g, '');
+  try {
+    await fetch(`/api/rooms/${encodeURIComponent(cleanId)}/lock`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {}
+}
+
+// Delete wheel from Server API (password-checked if protected), LocalStorage, and Firestore
+export async function deleteWheelFromFirebase(
+  id: string,
+  auth?: { roomToken?: string; currentPassword?: string }
+): Promise<{ ok: boolean; passwordRequired?: boolean; error?: string }> {
   const cleanId = id.toLowerCase().trim();
+  const headers: Record<string, string> = {};
+  if (auth?.roomToken) headers.Authorization = `Bearer ${auth.roomToken}`;
+  if (auth?.currentPassword) headers['x-room-password'] = auth.currentPassword;
+
+  try {
+    const res = await fetch(`/api/wheels/${encodeURIComponent(cleanId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    if (res.status === 401 || res.status === 429) {
+      const data = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        passwordRequired: res.status === 401,
+        error: data?.error || 'Passwort zum Löschen erforderlich.',
+      };
+    }
+  } catch {
+    // Offline fallback continues locally
+  }
+
   const local = getLocalWheels().filter((w) => w.id !== cleanId);
   saveLocalWheels(local);
-
-  const tasks: Promise<unknown>[] = [
-    fetch(`/api/wheels/${encodeURIComponent(cleanId)}`, { method: 'DELETE' }).catch(() => null),
-    deleteDoc(doc(db, 'wheels', cleanId)).catch(() => null),
-  ];
-
-  await Promise.allSettled(tasks);
-  return true;
+  await deleteDoc(doc(db, 'wheels', cleanId)).catch(() => null);
+  return { ok: true };
 }
 
 // Real-time listener merging Firestore snapshots safely with local/server state

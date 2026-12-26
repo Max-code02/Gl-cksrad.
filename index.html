@@ -780,6 +780,56 @@
             line-height: 1.5;
         }
 
+        .form-hint {
+            font-size: 0.78rem;
+            color: var(--ink-muted);
+            line-height: 1.35;
+        }
+
+        .checkbox-row {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.84rem;
+            color: var(--ink);
+            margin-top: 0.25rem;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .checkbox-row input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            accent-color: var(--accent);
+            cursor: pointer;
+        }
+
+        .lock-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--warn);
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            padding: 0.15rem 0.5rem;
+            border-radius: 6px;
+            white-space: nowrap;
+        }
+
+        .lock-badge .icon {
+            width: 12px;
+            height: 12px;
+        }
+
+        .lock-error {
+            font-size: 0.84rem;
+            color: var(--danger);
+            font-weight: 600;
+            min-height: 1.2em;
+        }
+
         .modal-actions {
             display: flex;
             justify-content: flex-end;
@@ -864,6 +914,10 @@
             <header class="top-bar">
                 <div class="brand-title-block">
                     <h1 id="activeWheelTitle" class="active-wheel-title">Standard Glücksrad</h1>
+                    <span id="activeWheelLockBadge" class="lock-badge" style="display: none;" title="Dieses Rad ist passwortgeschützt">
+                        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                        <span>Geschützt</span>
+                    </span>
                     <span id="saveStatusIndicator" class="save-status" data-state="saved">Gespeichert</span>
                 </div>
 
@@ -964,9 +1018,36 @@
                     <label for="wheelDurationInput">Standard-Drehzeit (Sekunden)</label>
                     <input type="number" id="wheelDurationInput" class="form-input tabular" min="1" max="30" value="6" required>
                 </div>
+                <div class="form-group">
+                    <label for="wheelPasswordInput">Passwort für dieses Rad (optional)</label>
+                    <input type="password" id="wheelPasswordInput" class="form-input" placeholder="Leer lassen = kein Passwort" autocomplete="new-password" maxlength="128">
+                    <span id="wheelPasswordHint" class="form-hint">Optional – schützt Remote-Steuerung und Änderungen an diesem Rad.</span>
+                    <label id="wheelRemovePasswordRow" class="checkbox-row" style="display: none;">
+                        <input type="checkbox" id="wheelRemovePasswordCheckbox">
+                        <span>Passwortschutz entfernen</span>
+                    </label>
+                </div>
                 <div class="modal-actions">
                     <button type="button" id="btnCloseWheelModal" class="btn" onclick="if(window.closeNewWheelModal)window.closeNewWheelModal()">Abbrechen</button>
                     <button type="submit" class="btn btn-primary">Übernehmen</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL: PASSWORT FÜR GESCHÜTZTES RAD -->
+    <div id="passwordPromptModal" class="modal-overlay">
+        <div class="modal-card" style="max-width: 400px;">
+            <h2 id="passwordPromptTitle" class="modal-title">Passwort eingeben</h2>
+            <p id="passwordPromptDesc" class="form-hint" style="font-size: 0.88rem;">Dieses Glücksrad ist geschützt. Bitte Passwort eingeben, um fortzufahren.</p>
+            <form id="passwordPromptForm">
+                <div class="form-group" style="margin-bottom: 0.5rem;">
+                    <input type="password" id="passwordPromptInput" class="form-input" placeholder="Passwort" autocomplete="current-password" required maxlength="128">
+                </div>
+                <div id="passwordPromptError" class="lock-error"></div>
+                <div class="modal-actions">
+                    <button type="button" id="btnCancelPasswordPrompt" class="btn">Abbrechen</button>
+                    <button type="submit" id="btnSubmitPasswordPrompt" class="btn btn-primary">Entsperren</button>
                 </div>
             </form>
         </div>

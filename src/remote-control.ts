@@ -6,6 +6,8 @@ import {
   fetchAllWheels,
   saveWheelToFirebase,
   subscribeToWheels,
+  unlockRoomPassword,
+  lockRoomToken,
 } from './firebase.ts';
 
 interface ActiveRoomInfo {
@@ -13,10 +15,11 @@ interface ActiveRoomInfo {
   isOnline: boolean;
   title?: string;
   optionsCount?: number;
+  hasPassword?: boolean;
   lastResult?: SpinResult | null;
 }
 
-const TOKEN_STORAGE_KEY = 'gluecksrad_remote_token';
+const LOCK_ICON_SVG = `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
 
 let allWheels: WheelData[] = [{ ...DEFAULT_PRESET_WHEEL }];
 let currentWheel: WheelData = { ...DEFAULT_PRESET_WHEEL, options: [...DEFAULT_PRESET_WHEEL.options] };
@@ -24,8 +27,9 @@ let optionWeights: number[] = [];
 let forcedMainTarget: number | null = null;
 let currentRoom = 'standard';
 let activeRoomsStatus: Record<string, ActiveRoomInfo> = {};
-let authToken = '';
-let isAuthenticated = false;
+// In-memory room unlock tokens only (never persisted in localStorage)
+const roomTokens = new Map<string, string>();
+let pendingUnlockWheel: WheelData | null = null;
 let toastTimer: number | null = null;
 let resultFlashTimer: number | null = null;
 
@@ -39,74 +43,64 @@ try {
 
 const $ = (id: string) => document.getElementById(id);
 
-function loadStoredToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+function isRoomProtected(roomId: string, wheel?: WheelData): boolean {
+  const key = roomId.toLowerCase();
+  return Boolean(wheel?.hasPassword || activeRoomsStatus[key]?.hasPassword);
 }
 
-function saveStoredToken(token: string) {
-  try {
-    if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    else localStorage.removeItem(TOKEN_STORAGE_KEY);
-  } catch {}
-}
-
-function setAuthUI(unlocked: boolean) {
-  isAuthenticated = unlocked;
-  const authGate = $('authGate');
-  const roomSelectView = $('roomSelectView');
-  const controlView = $('controlView');
+function updateLockButtonVisibility() {
   const lockBtn = $('btnLockRemote');
-
-  if (unlocked) {
-    if (authGate) authGate.style.display = 'none';
-    if (lockBtn) lockBtn.style.display = 'inline-flex';
-    if (controlView && controlView.style.display !== 'flex') {
-      if (roomSelectView) roomSelectView.style.display = 'flex';
-    }
-  } else {
-    if (authGate) authGate.style.display = 'flex';
-    if (roomSelectView) roomSelectView.style.display = 'none';
-    if (controlView) controlView.style.display = 'none';
-    if (lockBtn) lockBtn.style.display = 'none';
-    const pwInput = $('authPasswordInput') as HTMLInputElement | null;
-    if (pwInput) pwInput.value = '';
-  }
+  if (!lockBtn) return;
+  const inControl = $('controlView')?.style.display === 'flex';
+  const showLock = inControl && isRoomProtected(currentRoom, currentWheel) && roomTokens.has(currentRoom);
+  lockBtn.style.display = showLock ? 'inline-flex' : 'none';
 }
 
-async function fetchActiveRoomsAuthed(): Promise<boolean> {
-  if (!authToken) return false;
+function openRoomPasswordModal(wheel: WheelData, errorMessage = '') {
+  const modal = $('roomPasswordModal');
+  const titleEl = $('roomPasswordTitle');
+  const descEl = $('roomPasswordDesc');
+  const input = $('roomPasswordInput') as HTMLInputElement | null;
+  const errEl = $('roomPasswordError');
+  if (!modal) return;
+
+  pendingUnlockWheel = wheel;
+  if (titleEl) titleEl.textContent = `Passwort für „${wheel.title}“`;
+  if (descEl) descEl.textContent = 'Dieser Raum ist geschützt. Bitte Passwort eingeben, um ihn zu steuern.';
+  if (errEl) errEl.textContent = errorMessage;
+  if (input) input.value = '';
+  modal.classList.add('active');
+  modal.style.display = 'flex';
+  window.setTimeout(() => input?.focus(), 40);
+}
+
+function closeRoomPasswordModal() {
+  const modal = $('roomPasswordModal');
+  if (modal) {
+    modal.classList.remove('active');
+    modal.style.display = 'none';
+  }
+  pendingUnlockWheel = null;
+}
+
+async function fetchActiveRooms(): Promise<void> {
   try {
-    const res = await fetch('/api/active-rooms', {
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-    if (res.status === 401) {
-      authToken = '';
-      saveStoredToken('');
-      setAuthUI(false);
-      return false;
-    }
-    if (!res.ok) return false;
+    const res = await fetch('/api/active-rooms', { cache: 'no-store' });
+    if (!res.ok) return;
     const data = await res.json();
     activeRoomsStatus = data || {};
     renderRemoteRoomsList();
     updateLiveRoomIndicator();
-    return true;
-  } catch {
-    return false;
-  }
+    updateLockButtonVisibility();
+  } catch {}
 }
 
-function finishUnlock() {
-  setAuthUI(true);
-  if (socket && socket.connected) {
-    socket.emit('remote_auth', { token: authToken });
-  }
-  fetchAllWheels().then((wheels) => {
+function init() {
+  setupEventListeners();
+  updateLockButtonVisibility();
+
+  // Alle Räume sofort laden und anzeigen
+  Promise.all([fetchAllWheels(), fetchActiveRooms()]).then(([wheels]) => {
     allWheels = wheels;
     renderRemoteRoomsList();
 
@@ -114,47 +108,31 @@ function finishUnlock() {
     const targetRoom = urlParams.get('room');
     if (targetRoom) {
       const cleanTarget = targetRoom.toLowerCase().trim();
-      const found = allWheels.find((w) => w.id.toLowerCase() === cleanTarget);
-      if (found) selectRoom(found);
-      else {
+      const combined = buildCombinedRoomsList();
+      const found = combined.find((item) => item.wheel.id.toLowerCase() === cleanTarget);
+      if (found) {
+        selectRoom(found.wheel);
+      } else {
         selectRoom({
           id: cleanTarget,
           title: targetRoom,
           options: [...DEFAULT_PRESET_WHEEL.options],
           spinDuration: 6000,
+          hasPassword: Boolean(activeRoomsStatus[cleanTarget]?.hasPassword),
         });
       }
     }
   });
-  fetchActiveRoomsAuthed();
-}
-
-function init() {
-  setupEventListeners();
-
-  // Check stored session token first
-  authToken = loadStoredToken();
-  if (authToken) {
-    fetchActiveRoomsAuthed().then((ok) => {
-      if (ok) {
-        finishUnlock();
-      } else {
-        setAuthUI(false);
-      }
-    });
-  } else {
-    setAuthUI(false);
-  }
 
   subscribeToWheels((wheels) => {
     allWheels = wheels;
-    if (!isAuthenticated) return;
     renderRemoteRoomsList();
 
     const activeUpdated = wheels.find((w) => w.id === currentRoom);
     if (activeUpdated) {
       currentWheel = { ...activeUpdated, options: [...activeUpdated.options] };
       syncOptions(activeUpdated.options);
+      updateLockButtonVisibility();
     }
   });
 
@@ -165,25 +143,32 @@ function init() {
       if (badge) badge.classList.add('online');
       if (text) text.textContent = 'Verbunden';
 
-      if (authToken) {
-        socket.emit('remote_auth', { token: authToken });
-      }
-      if (isAuthenticated && currentRoom && $('controlView')?.style.display === 'flex') {
+      socket.emit('get_active_rooms');
+      if (currentRoom && $('controlView')?.style.display === 'flex') {
+        const token = roomTokens.get(currentRoom);
+        if (token) socket.emit('unlock_room', { room: currentRoom, token });
         socket.emit('join_room', currentRoom);
         socket.emit('request_sync', { room: currentRoom });
       }
     });
 
-    socket.on('remote_auth_result', (res: any) => {
-      if (res?.ok) {
-        socket.emit('get_active_rooms');
-      } else if (isAuthenticated) {
-        authToken = '';
-        saveStoredToken('');
-        setAuthUI(false);
-        const errEl = $('authError');
-        if (errEl) errEl.textContent = res?.message || 'Bitte Passwort eingeben.';
+    socket.on('room_unlock_result', (res: any) => {
+      const roomId = String(res?.room || '').toLowerCase();
+      if (!res?.ok && roomId && roomId === currentRoom) {
+        roomTokens.delete(roomId);
+        backToRoomSelection();
+        openRoomPasswordModal(currentWheel, res?.message || 'Bitte Passwort eingeben.');
       }
+    });
+
+    socket.on('room_auth_required', (res: any) => {
+      const roomId = String(res?.room || currentRoom).toLowerCase();
+      roomTokens.delete(roomId);
+      const targetWheel = allWheels.find((w) => w.id.toLowerCase() === roomId) || currentWheel;
+      if ($('controlView')?.style.display === 'flex' && roomId === currentRoom) {
+        backToRoomSelection();
+      }
+      openRoomPasswordModal(targetWheel, res?.message || 'Passwort erforderlich.');
     });
 
     socket.on('disconnect', () => {
@@ -197,6 +182,7 @@ function init() {
       activeRoomsStatus = data || {};
       renderRemoteRoomsList();
       updateLiveRoomIndicator();
+      updateLockButtonVisibility();
     });
 
     socket.on('wheels_updated', (data: any) => {
@@ -211,6 +197,7 @@ function init() {
         const nameBadge = $('activeRoomNameBadge');
         if (nameBadge) nameBadge.textContent = w.title;
         syncOptions(w.options);
+        updateLockButtonVisibility();
       }
     });
 
@@ -358,12 +345,16 @@ function buildCombinedRoomsList(): Array<{ wheel: WheelData; status?: ActiveRoom
           title: status.title || key,
           options: [...DEFAULT_PRESET_WHEEL.options],
           spinDuration: 6000,
+          hasPassword: Boolean(status.hasPassword),
         },
         status,
       });
     } else {
       const existing = map.get(key)!;
       existing.status = status;
+      if (typeof status.hasPassword === 'boolean') {
+        existing.wheel = { ...existing.wheel, hasPassword: status.hasPassword };
+      }
     }
   }
 
@@ -410,6 +401,7 @@ function renderRemoteRoomsList() {
     const clientsCount = status?.clientsCount || 0;
     const optionsCount = status?.optionsCount || wheel.options.length;
     const lastWinner = status?.lastResult?.winner;
+    const hasPw = isRoomProtected(wheel.id, wheel);
 
     const row = document.createElement('div');
     row.className = 'room-row';
@@ -418,6 +410,7 @@ function renderRemoteRoomsList() {
         <div class="room-title-line">
           <span class="room-state-dot ${isOnline ? 'live' : ''}"></span>
           <span class="room-title">${escapeHtml(wheel.title)}</span>
+          ${hasPw ? `<span class="room-lock-badge">${LOCK_ICON_SVG}<span>Geschützt</span></span>` : ''}
         </div>
         <div class="room-meta">
           ${isOnline ? `Online (${clientsCount} ${clientsCount === 1 ? 'Gerät' : 'Geräte'})` : 'Offline'} · ${optionsCount} Felder · ${escapeHtml(wheel.id)}
@@ -425,14 +418,14 @@ function renderRemoteRoomsList() {
         ${lastWinner ? `<div class="room-last-result">Zuletzt: ${escapeHtml(lastWinner)}</div>` : ''}
       </div>
       <button class="btn ${isOnline ? 'btn-online' : ''}" data-action="select-room" data-id="${escapeHtml(wheel.id)}" type="button">
-        Öffnen
+        ${hasPw && !roomTokens.has(wheel.id.toLowerCase()) ? 'Entsperren' : 'Öffnen'}
       </button>
     `;
     list.appendChild(row);
   });
 }
 
-function selectRoom(wheel: WheelData) {
+function enterControlView(wheel: WheelData) {
   currentWheel = { ...wheel, options: [...wheel.options] };
   currentRoom = wheel.id.toLowerCase();
   forcedMainTarget = null;
@@ -451,12 +444,27 @@ function selectRoom(wheel: WheelData) {
 
   syncOptions(wheel.options);
   updateLiveRoomIndicator();
+  updateLockButtonVisibility();
   clearMainTrap(false);
 
   if (socket && socket.connected) {
+    const token = roomTokens.get(currentRoom);
+    if (token) {
+      socket.emit('unlock_room', { room: currentRoom, token });
+    }
     socket.emit('join_room', currentRoom);
     socket.emit('request_sync', { room: currentRoom });
   }
+}
+
+function selectRoom(wheel: WheelData) {
+  const key = wheel.id.toLowerCase();
+  const hasPw = isRoomProtected(key, wheel);
+  if (hasPw && !roomTokens.has(key)) {
+    openRoomPasswordModal(wheel);
+    return;
+  }
+  enterControlView(wheel);
 }
 
 function backToRoomSelection() {
@@ -465,6 +473,7 @@ function backToRoomSelection() {
 
   if (controlView) controlView.style.display = 'none';
   if (roomSelectView) roomSelectView.style.display = 'flex';
+  updateLockButtonVisibility();
   if (socket && socket.connected) socket.emit('get_active_rooms');
   renderRemoteRoomsList();
 }
@@ -622,7 +631,7 @@ function shuffleOptionsFromRemote() {
     });
   }
 
-  saveWheelToFirebase(currentWheel);
+  saveWheelToFirebase(currentWheel, { roomToken: roomTokens.get(currentRoom) });
   vibrate(40);
   showToast('Reihenfolge gemischt');
 }
@@ -657,6 +666,7 @@ function openMobileModal() {
   const titleInput = $('mobileTitleInput') as HTMLInputElement;
   const idInput = $('mobileIdInput') as HTMLInputElement;
   const optText = $('mobileOptionsTextarea') as HTMLTextAreaElement;
+  const pwInput = $('mobilePasswordInput') as HTMLInputElement | null;
 
   if (modal) {
     modal.classList.add('active');
@@ -665,6 +675,7 @@ function openMobileModal() {
   if (titleInput) titleInput.value = '';
   if (idInput) idInput.value = 'rad-' + Math.random().toString(36).substring(2, 7);
   if (optText) optText.value = '10 Punkte\n20 Punkte\nPopcorn (groß)\n5 Punkte\nNiete';
+  if (pwInput) pwInput.value = '';
 }
 
 function closeMobileModal() {
@@ -679,52 +690,48 @@ function closeMobileModal() {
 (window as any).closeMobileModal = () => closeMobileModal();
 
 function setupEventListeners() {
-  // Password unlock form
-  $('authForm')?.addEventListener('submit', async (e) => {
+  // Room password unlock modal
+  $('btnCancelRoomPassword')?.addEventListener('click', closeRoomPasswordModal);
+  $('roomPasswordModal')?.addEventListener('click', (e) => {
+    if (e.target === $('roomPasswordModal')) closeRoomPasswordModal();
+  });
+
+  $('roomPasswordForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const input = $('authPasswordInput') as HTMLInputElement | null;
-    const errEl = $('authError');
-    const submitBtn = $('authSubmitBtn') as HTMLButtonElement | null;
+    if (!pendingUnlockWheel) return;
+    const input = $('roomPasswordInput') as HTMLInputElement | null;
+    const errEl = $('roomPasswordError');
+    const submitBtn = $('btnSubmitRoomPassword') as HTMLButtonElement | null;
     const password = input?.value || '';
     if (!password) return;
 
     if (errEl) errEl.textContent = '';
     if (submitBtn) submitBtn.disabled = true;
+    const res = await unlockRoomPassword(pendingUnlockWheel.id, password);
+    if (submitBtn) submitBtn.disabled = false;
 
-    try {
-      const res = await fetch('/api/remote-auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.ok && data?.token) {
-        authToken = data.token;
-        saveStoredToken(authToken);
-        finishUnlock();
-      } else {
-        if (errEl) errEl.textContent = data?.error || 'Falsches Passwort.';
-        vibrate([60, 40, 60]);
-        if (input) input.select();
-      }
-    } catch {
-      if (errEl) errEl.textContent = 'Verbindung fehlgeschlagen.';
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
+    if (res.ok) {
+      const target = pendingUnlockWheel;
+      if (res.token) roomTokens.set(target.id.toLowerCase(), res.token);
+      closeRoomPasswordModal();
+      enterControlView(target);
+      renderRemoteRoomsList();
+    } else {
+      if (errEl) errEl.textContent = res.error || 'Falsches Passwort.';
+      vibrate([60, 40, 60]);
+      input?.select();
     }
   });
 
-  // Lock / logout button
+  // Lock button for currently open protected room
   $('btnLockRemote')?.addEventListener('click', async () => {
-    const token = authToken;
-    authToken = '';
-    saveStoredToken('');
-    if (socket) socket.emit('remote_logout');
-    fetch('/api/remote-logout', {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    }).catch(() => {});
-    setAuthUI(false);
+    const roomId = currentRoom;
+    const token = roomTokens.get(roomId);
+    roomTokens.delete(roomId);
+    if (socket && socket.connected) socket.emit('lock_room', { room: roomId });
+    await lockRoomToken(roomId, token);
+    showToast('Raum gesperrt');
+    backToRoomSelection();
   });
 
   $('btnOpenCreateModal')?.addEventListener('click', openMobileModal);
@@ -818,11 +825,13 @@ function setupEventListeners() {
     const titleInput = $('mobileTitleInput') as HTMLInputElement;
     const idInput = $('mobileIdInput') as HTMLInputElement;
     const optText = $('mobileOptionsTextarea') as HTMLTextAreaElement;
+    const pwInput = $('mobilePasswordInput') as HTMLInputElement | null;
 
     const title = titleInput?.value.trim() || 'Neues Rad';
     const id = idInput?.value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'rad-' + Date.now();
     const lines = (optText?.value || '').split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
     const options = lines.length > 0 ? lines : ['Gewinn', 'Niete'];
+    const newPassword = (pwInput?.value || '').trim();
 
     const newWheel: WheelData = {
       id,
@@ -830,9 +839,24 @@ function setupEventListeners() {
       options,
       spinDuration: 6000,
       updatedAt: Date.now(),
+      hasPassword: newPassword.length > 0,
     };
 
-    const res = await saveWheelToFirebase(newWheel);
+    const res = await saveWheelToFirebase(newWheel, {
+      newPassword: newPassword || undefined,
+      roomToken: roomTokens.get(id),
+    });
+
+    if (res.passwordRequired) {
+      closeMobileModal();
+      openRoomPasswordModal(newWheel, res.error || 'Dieses Rad ist bereits geschützt.');
+      return;
+    }
+
+    if (res.roomToken) {
+      roomTokens.set(res.wheel.id.toLowerCase(), res.roomToken);
+    }
+
     allWheels = await fetchAllWheels();
     renderRemoteRoomsList();
     closeMobileModal();
