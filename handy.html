@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Glücksrad Master-Control 📱</title>
+    <title>Glücksrad Remote</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
     <script>
         if (typeof io === 'undefined') {
@@ -15,38 +15,68 @@
     </script>
     <style>
         :root {
-            --bg-main: #0b0f19;
-            --bg-card: #131b2e;
-            --bg-input: #1c263f;
-            --border-color: #263354;
-            --text-primary: #f8fafc;
-            --text-secondary: #94a3b8;
-            --accent-gradient: linear-gradient(135deg, #6366f1 0%, #ec4899 100%);
-            --accent-target: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
-            --accent-warning: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
+            --bg: #0b0f19;
+            --surface: #131b2e;
+            --surface-muted: #1c263f;
+            --line: #263354;
+            --line-strong: #374973;
+            --ink: #f8fafc;
+            --ink-muted: #94a3b8;
+            --accent: #6366f1;
+            --accent-hover: #4f46e5;
+            --accent-soft: rgba(99, 102, 241, 0.18);
+            --accent-gradient: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
+            --ok: #10b981;
+            --ok-soft: rgba(16, 185, 129, 0.16);
+            --warn: #f59e0b;
+            --warn-soft: rgba(245, 158, 11, 0.16);
+            --danger: #f43f5e;
+            --danger-soft: rgba(244, 63, 94, 0.16);
+            --shadow-card: 0 12px 28px -12px rgba(0, 0, 0, 0.55);
+            --font-display: 'Bricolage Grotesque', Georgia, serif;
+            --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
         }
+
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
-            font-family: 'Plus Jakarta Sans', sans-serif;
             -webkit-tap-highlight-color: transparent;
             touch-action: manipulation;
         }
+
         body {
-            background-color: var(--bg-main);
-            color: var(--text-primary);
+            background-color: var(--bg);
+            background-image:
+                radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.14) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(236, 72, 153, 0.12) 0px, transparent 50%);
+            color: var(--ink);
+            font-family: var(--font-sans);
             min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            padding: 1rem;
-            padding-bottom: 3rem;
+            line-height: 1.45;
+            -webkit-font-smoothing: antialiased;
+            padding: 1rem 1rem 3.5rem;
+        }
+
+        button, input, textarea {
+            font-family: inherit;
+        }
+
+        .tabular {
+            font-variant-numeric: tabular-nums;
+        }
+
+        .icon {
+            width: 16px;
+            height: 16px;
+            flex-shrink: 0;
+            display: block;
         }
 
         .container {
             width: 100%;
-            max-width: 480px;
+            max-width: 720px;
+            margin: 0 auto;
             display: flex;
             flex-direction: column;
             gap: 1rem;
@@ -54,238 +84,265 @@
 
         /* HEADER */
         .header {
-            width: 100%;
-            max-width: 480px;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 0.5rem;
-        }
-        h1 {
-            font-size: 1.15rem;
-            font-weight: 800;
-            display: flex;
-            align-items: center;
-            gap: 0.4rem;
-        }
-        .status-badge {
-            font-size: 0.75rem;
-            padding: 0.3rem 0.6rem;
-            border-radius: 20px;
-            font-weight: 700;
-            background: rgba(244, 63, 94, 0.2);
-            color: #f43f5e;
-            border: 1px solid rgba(244, 63, 94, 0.4);
-        }
-        .status-badge.online {
-            background: rgba(16, 185, 129, 0.2);
-            color: #10b981;
-            border: 1px solid rgba(16, 185, 129, 0.4);
+            gap: 0.75rem;
+            padding: 0.25rem 0.15rem;
         }
 
-        /* 1. ROOM / WHEEL SELECTION VIEW ON MOBILE */
+        .header h1 {
+            font-family: var(--font-display);
+            font-size: 1.35rem;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            color: var(--ink);
+        }
+
+        .conn-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--ink-muted);
+            white-space: nowrap;
+        }
+
+        .conn-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--danger);
+            flex-shrink: 0;
+        }
+
+        .conn-status.online {
+            color: var(--ok);
+        }
+
+        .conn-status.online .conn-dot {
+            background: var(--ok);
+        }
+
+        .lock-screen {
+            min-height: 75vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .lock-card {
+            width: 100%;
+            max-width: 380px;
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+        }
+
+        .lock-error {
+            font-size: 0.84rem;
+            color: var(--danger);
+            min-height: 1.2em;
+            font-weight: 600;
+        }
+
+        .header-right {
+            display: flex;
+            align-items: center;
+            gap: 0.65rem;
+        }
+
+        .btn-lock {
+            min-height: 32px;
+            padding: 0 0.65rem;
+            font-size: 0.78rem;
+            border-radius: 9px;
+        }
+
+        /* BUTTONS */
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.4rem;
+            min-height: 44px;
+            padding: 0 0.95rem;
+            border-radius: 12px;
+            border: 1px solid var(--line);
+            background: var(--surface);
+            color: var(--ink);
+            font-size: 0.88rem;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+        }
+
+        .btn:hover {
+            background: var(--surface-muted);
+            border-color: var(--line-strong);
+        }
+
+        .btn:active {
+            transform: scale(0.98);
+        }
+
+        .btn-primary {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #ffffff;
+        }
+
+        .btn-primary:hover {
+            background: var(--accent-hover);
+            border-color: var(--accent-hover);
+        }
+
+        .btn-online {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+            border-color: #10b981;
+            color: #ffffff;
+        }
+
+        .btn-online:hover {
+            filter: brightness(1.06);
+            border-color: #34d399;
+        }
+
+        /* CARDS */
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            padding: 1.15rem;
+            box-shadow: var(--shadow-card);
+        }
+
+        .section-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 0.85rem;
+        }
+
+        .section-title {
+            font-family: var(--font-display);
+            font-size: 1rem;
+            font-weight: 700;
+            letter-spacing: -0.01em;
+            color: var(--ink);
+        }
+
+        .section-meta {
+            font-size: 0.8rem;
+            color: var(--ink-muted);
+            font-weight: 500;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* ROOM SELECT VIEW */
         #roomSelectView {
             display: flex;
             flex-direction: column;
             gap: 1rem;
-            width: 100%;
         }
 
-        .section-card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
-            border-radius: 20px;
-            padding: 1.1rem;
-        }
-
-        .section-title {
-            font-size: 0.95rem;
-            font-weight: 800;
-            color: var(--text-secondary);
-            margin-bottom: 0.8rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .remote-rooms-list {
-            display: flex;
-            flex-direction: column;
-            gap: 0.7rem;
-            max-height: 50vh;
-            overflow-y: auto;
-        }
-
-        .remote-room-item {
-            background: var(--bg-input);
-            border: 1px solid var(--border-color);
-            border-radius: 14px;
-            padding: 0.85rem 1rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 0.5rem;
-            transition: all 0.2s ease;
-        }
-
-        .remote-room-item:hover {
-            border-color: #6366f1;
-        }
-
-        .remote-room-item.online-active {
-            border: 1px solid #10b981;
-            background: linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(6, 182, 212, 0.08) 100%);
-            box-shadow: 0 4px 20px -2px rgba(16, 185, 129, 0.25);
-        }
-
-        .room-item-title-row {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            flex-wrap: wrap;
-        }
-
-        .online-live-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            background: rgba(16, 185, 129, 0.2);
-            color: #34d399;
-            border: 1px solid rgba(16, 185, 129, 0.4);
-            padding: 2px 8px;
-            border-radius: 20px;
-            font-size: 0.72rem;
-            font-weight: 800;
-            letter-spacing: 0.02em;
-        }
-
-        .offline-badge {
-            display: inline-flex;
-            align-items: center;
-            color: var(--text-secondary);
-            font-size: 0.72rem;
+        .online-summary {
+            font-size: 0.84rem;
+            color: var(--ok);
             font-weight: 600;
-            background: rgba(255, 255, 255, 0.05);
-            padding: 2px 6px;
-            border-radius: 10px;
+            margin-bottom: 0.75rem;
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
         }
 
-        .pulse-dot {
+        .online-summary::before {
+            content: '';
             width: 7px;
             height: 7px;
             border-radius: 50%;
-            background-color: #10b981;
-            box-shadow: 0 0 8px #10b981;
-            display: inline-block;
-            animation: pulse-ring 1.4s infinite cubic-bezier(0.4, 0, 0.6, 1);
+            background: var(--ok);
         }
 
-        @keyframes pulse-ring {
-            0%, 100% {
-                transform: scale(1);
-                opacity: 1;
-            }
-            50% {
-                transform: scale(1.4);
-                opacity: 0.5;
-            }
-        }
-
-        .btn-select-online {
-            background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
-            box-shadow: 0 4px 15px -3px rgba(16, 185, 129, 0.5) !important;
-            color: #ffffff !important;
-        }
-
-        .btn-select-online:hover {
-            transform: scale(1.03);
-            box-shadow: 0 6px 20px -3px rgba(16, 185, 129, 0.7) !important;
-        }
-
-        .active-rooms-summary-banner {
-            background: rgba(16, 185, 129, 0.15);
-            border: 1px solid rgba(16, 185, 129, 0.35);
-            border-radius: 14px;
-            padding: 0.7rem 1rem;
-            font-size: 0.85rem;
-            font-weight: 700;
-            color: #34d399;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin-bottom: 0.75rem;
-        }
-
-        .room-live-status-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 3px 8px;
-            border-radius: 10px;
-            font-size: 0.72rem;
-            font-weight: 700;
-            white-space: nowrap;
-        }
-
-        .room-live-status-pill.online {
-            background: rgba(16, 185, 129, 0.2);
-            color: #34d399;
-            border: 1px solid rgba(16, 185, 129, 0.4);
-        }
-
-        .room-live-status-pill.waiting {
-            background: rgba(245, 158, 11, 0.2);
-            color: #fbbf24;
-            border: 1px solid rgba(245, 158, 11, 0.4);
-        }
-
-        .room-item-info {
+        .rooms-list {
             display: flex;
             flex-direction: column;
-            gap: 0.2rem;
-            overflow: hidden;
         }
 
-        .room-item-title {
-            font-size: 0.95rem;
+        .room-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.85rem 0;
+            border-bottom: 1px solid var(--surface-muted);
+        }
+
+        .room-row:first-child {
+            padding-top: 0.25rem;
+        }
+
+        .room-row:last-child {
+            border-bottom: none;
+            padding-bottom: 0.2rem;
+        }
+
+        .room-info {
+            min-width: 0;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 0.15rem;
+        }
+
+        .room-title-line {
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
+        }
+
+        .room-state-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--line-strong);
+            flex-shrink: 0;
+        }
+
+        .room-state-dot.live {
+            background: var(--ok);
+        }
+
+        .room-title {
+            font-size: 0.96rem;
             font-weight: 700;
-            color: var(--text-primary);
+            color: var(--ink);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
 
-        .room-item-meta {
-            font-size: 0.75rem;
-            color: var(--text-secondary);
-        }
-
-        .btn-select-room {
-            background: var(--accent-gradient);
-            color: white;
-            border: none;
-            padding: 0.55rem 0.9rem;
-            border-radius: 10px;
+        .room-meta {
             font-size: 0.8rem;
-            font-weight: 700;
-            cursor: pointer;
+            color: var(--ink-muted);
+            padding-left: 1.05rem;
             white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-variant-numeric: tabular-nums;
         }
 
-        .btn-create-mobile {
-            background: var(--accent-gradient);
-            color: white;
-            border: none;
-            width: 100%;
-            padding: 0.85rem;
-            border-radius: 14px;
-            font-size: 0.9rem;
-            font-weight: 800;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 6px;
+        .room-last-result {
+            font-size: 0.78rem;
+            color: var(--accent);
+            font-weight: 600;
+            padding-left: 1.05rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .manual-room-box {
@@ -293,278 +350,341 @@
             gap: 0.5rem;
         }
 
-        .manual-room-input {
+        .input, .textarea {
             flex: 1;
-            background: var(--bg-input);
-            border: 1px solid var(--border-color);
-            color: var(--text-primary);
-            padding: 0.65rem 0.9rem;
-            border-radius: 10px;
-            font-size: 0.85rem;
+            min-width: 0;
+            min-height: 44px;
+            background: var(--surface-muted);
+            border: 1px solid var(--line);
+            color: var(--ink);
+            padding: 0 0.9rem;
+            border-radius: 12px;
+            font-size: 0.92rem;
             outline: none;
+            width: 100%;
         }
 
-        .btn-join-manual {
-            background: #223052;
-            color: white;
-            border: 1px solid var(--border-color);
-            padding: 0 1rem;
-            border-radius: 10px;
-            font-size: 0.85rem;
-            font-weight: 700;
-            cursor: pointer;
+        .input:focus, .textarea:focus {
+            background: var(--surface);
+            border-color: var(--accent);
         }
 
-        /* 2. CONTROL VIEW */
+        .textarea {
+            padding: 0.75rem 0.9rem;
+            resize: vertical;
+            min-height: 110px;
+            line-height: 1.45;
+        }
+
+        /* CONTROL VIEW */
         #controlView {
             display: none;
             flex-direction: column;
             gap: 1rem;
-            width: 100%;
         }
 
-        .control-top-bar {
+        .control-bar {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
+            gap: 0.75rem;
+            background: var(--surface);
+            border: 1px solid var(--line);
             border-radius: 16px;
-            padding: 0.6rem 0.9rem;
+            padding: 0.65rem 0.85rem;
+            box-shadow: var(--shadow-card);
         }
 
-        .btn-back-rooms {
-            background: #223052;
-            color: var(--text-primary);
-            border: 1px solid var(--border-color);
-            padding: 0.4rem 0.8rem;
-            border-radius: 10px;
-            font-size: 0.78rem;
+        .control-room-meta {
+            min-width: 0;
+            text-align: right;
+        }
+
+        .active-room-title {
+            font-family: var(--font-display);
+            font-size: 1rem;
             font-weight: 700;
-            cursor: pointer;
-        }
-
-        .active-room-badge {
-            font-size: 0.85rem;
-            font-weight: 800;
-            color: #818cf8;
-            max-width: 170px;
+            color: var(--ink);
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
 
-        /* BANNER FÜR NÄCHSTEN PC DREH (FALLE) */
-        .trap-status-card {
-            background: rgba(245, 158, 11, 0.1);
-            border: 1px solid rgba(245, 158, 11, 0.4);
-            border-radius: 16px;
-            padding: 0.8rem 1rem;
-            display: flex;
+        .live-room-text {
+            font-size: 0.78rem;
+            color: var(--ink-muted);
+            font-weight: 500;
+            display: inline-flex;
             align-items: center;
-            justify-content: space-between;
-            transition: all 0.3s ease;
+            gap: 0.35rem;
+            font-variant-numeric: tabular-nums;
         }
-        .trap-status-card.active {
-            background: rgba(245, 158, 11, 0.2);
-            box-shadow: 0 0 15px rgba(245, 158, 11, 0.25);
+
+        .live-room-text.online {
+            color: var(--ok);
         }
-        .trap-info {
+
+        .live-room-text::before {
+            content: '';
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--line-strong);
+        }
+
+        .live-room-text.online::before {
+            background: var(--ok);
+        }
+
+        /* LIVE RESULT MIRROR */
+        .result-card {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            padding: 1.1rem 1.25rem;
+            box-shadow: var(--shadow-card);
             display: flex;
-            flex-direction: column;
-            gap: 0.2rem;
+            justify-content: space-between;
+            align-items: center;
+            gap: 1rem;
+            transition: border-color 0.25s ease, background-color 0.25s ease;
         }
-        .trap-label {
-            font-size: 0.75rem;
-            color: #fbbf24;
+
+        .result-card.flash {
+            border-color: var(--accent);
+            background: var(--accent-soft);
+        }
+
+        .result-label {
+            font-size: 0.74rem;
             font-weight: 700;
             text-transform: uppercase;
-        }
-        .trap-value {
-            font-size: 0.95rem;
-            font-weight: 800;
-            color: #ffffff;
-        }
-        .btn-clear-trap {
-            background: rgba(239, 68, 68, 0.2);
-            color: #ef4444;
-            border: 1px solid rgba(239, 68, 68, 0.4);
-            padding: 0.4rem 0.7rem;
-            border-radius: 10px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            cursor: pointer;
+            letter-spacing: 0.07em;
+            color: var(--ink-muted);
         }
 
-        /* BUTTONS */
-        .btn-group-main {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
+        .result-value {
+            font-family: var(--font-display);
+            font-size: clamp(1.35rem, 5vw, 1.8rem);
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            color: var(--ink);
+            line-height: 1.15;
+            margin-top: 0.1rem;
+            word-break: break-word;
+        }
+
+        .result-value.empty {
+            color: var(--ink-muted);
+            font-size: 1rem;
+            font-weight: 600;
+            font-family: var(--font-sans);
+        }
+
+        .result-meta {
+            font-size: 0.78rem;
+            color: var(--ink-muted);
+            text-align: right;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* TRAP STATUS */
+        .trap-card {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 0.85rem 1rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
             gap: 0.75rem;
         }
-        .btn-action {
-            background: var(--accent-gradient);
-            color: white;
-            border: none;
-            padding: 0.95rem 0.5rem;
-            font-size: 0.95rem;
-            font-weight: 800;
-            border-radius: 16px;
-            cursor: pointer;
-            box-shadow: 0 8px 20px -5px rgba(236, 72, 153, 0.3);
-            text-align: center;
-            transition: transform 0.1s ease;
-        }
-        .btn-action.weighted {
-            background: var(--accent-target);
-            box-shadow: 0 8px 20px -5px rgba(16, 185, 129, 0.3);
-        }
-        .btn-action:active {
-            transform: scale(0.96);
+
+        .trap-card.active {
+            background: var(--warn-soft);
+            border-color: #f59e0b;
         }
 
-        /* PRESET BUTTONS */
-        .preset-bar {
-            display: flex;
-            gap: 0.4rem;
-            margin-bottom: 0.8rem;
-            flex-wrap: wrap;
-        }
-        .btn-preset {
-            flex: 1;
-            min-width: 21%;
-            background: #1c263f;
-            border: 1px solid var(--border-color);
-            color: var(--text-secondary);
-            padding: 0.45rem;
-            border-radius: 8px;
-            font-size: 0.72rem;
+        .trap-label {
+            font-size: 0.74rem;
             font-weight: 700;
-            cursor: pointer;
-            text-align: center;
-        }
-        .btn-preset:active {
-            background: #283556;
-            color: #ffffff;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--ink-muted);
         }
 
-        /* OPTIONS LIST */
+        .trap-card.active .trap-label {
+            color: var(--warn);
+        }
+
+        .trap-value {
+            font-size: 0.96rem;
+            font-weight: 700;
+            color: var(--ink);
+            margin-top: 0.1rem;
+        }
+
+        /* MAIN SPIN BUTTONS */
+        .spin-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.65rem;
+        }
+
+        .spin-actions .btn {
+            min-height: 50px;
+            font-size: 0.95rem;
+            font-weight: 700;
+        }
+
+        /* PRESET BAR */
+        .preset-bar {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 0.45rem;
+            margin-bottom: 0.95rem;
+        }
+
+        @media (min-width: 560px) {
+            .preset-bar {
+                grid-template-columns: repeat(6, 1fr);
+            }
+        }
+
+        .btn-preset {
+            min-height: 38px;
+            padding: 0 0.4rem;
+            border-radius: 9px;
+            border: 1px solid var(--line);
+            background: var(--surface-muted);
+            color: var(--ink);
+            font-size: 0.78rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background-color 0.12s ease, border-color 0.12s ease;
+        }
+
+        .btn-preset:hover {
+            background: #273558;
+            border-color: var(--line-strong);
+        }
+
+        .btn-preset.primary-preset {
+            background: var(--accent-soft);
+            border-color: var(--accent);
+            color: #c7d2fe;
+        }
+
+        /* OPTIONS GRID */
         .options-grid {
             display: flex;
             flex-direction: column;
-            gap: 0.75rem;
-            max-height: 45vh;
-            overflow-y: auto;
-            padding-right: 2px;
+            gap: 0.65rem;
         }
+
         .option-card {
-            background: var(--bg-input);
-            border: 1px solid var(--border-color);
-            border-radius: 14px;
+            background: var(--surface-muted);
+            border: 1px solid var(--line);
+            border-radius: 13px;
             padding: 0.85rem;
             display: flex;
             flex-direction: column;
             gap: 0.6rem;
-            transition: border-color 0.2s, box-shadow 0.2s;
         }
+
         .option-card.armed-trap {
-            border-color: #f59e0b !important;
-            box-shadow: 0 0 12px rgba(245, 158, 11, 0.25);
-            background: rgba(30, 41, 69, 0.9);
+            background: var(--warn-soft);
+            border-color: #f59e0b;
         }
+
         .option-header {
             display: flex;
             justify-content: space-between;
-            align-items: center;
+            align-items: baseline;
+            gap: 0.5rem;
         }
+
         .option-title-text {
             font-weight: 700;
-            font-size: 0.95rem;
-            color: var(--text-primary);
+            font-size: 0.94rem;
+            color: var(--ink);
+            min-width: 0;
+            word-break: break-word;
         }
-        .chance-badge {
-            font-size: 0.75rem;
-            font-weight: 800;
-            padding: 0.2rem 0.5rem;
-            border-radius: 6px;
-            background: rgba(99, 102, 241, 0.2);
-            color: #818cf8;
+
+        .chance-text {
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--accent);
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
         }
+
         .weight-controls {
             display: flex;
             align-items: center;
-            gap: 0.8rem;
+            gap: 0.75rem;
         }
+
         .weight-slider {
             flex: 1;
-            accent-color: #6366f1;
+            accent-color: var(--accent);
             height: 6px;
-            background: #0f172a;
-            border-radius: 3px;
+            cursor: pointer;
         }
+
         .weight-num {
-            font-size: 0.8rem;
-            font-weight: 700;
-            color: var(--text-secondary);
-            min-width: 35px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            color: var(--ink-muted);
+            min-width: 34px;
             text-align: right;
+            font-variant-numeric: tabular-nums;
         }
+
         .option-actions {
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 0.5rem;
-            margin-top: 0.2rem;
         }
-        .btn-sub-trigger {
-            background: #223052;
-            color: var(--text-primary);
-            border: 1px solid var(--border-color);
-            padding: 0.5rem;
-            border-radius: 10px;
-            font-size: 0.78rem;
-            font-weight: 700;
-            cursor: pointer;
-            text-align: center;
+
+        .option-actions .btn {
+            min-height: 40px;
+            font-size: 0.82rem;
+            padding: 0 0.5rem;
         }
-        .btn-sub-trigger:active {
-            background: #334155;
+
+        .btn-trap {
+            border-color: var(--line-strong);
+            color: var(--ink);
         }
-        .btn-sub-trigger.trap-btn {
-            border-color: rgba(245, 158, 11, 0.5);
-            color: #fbbf24;
+
+        .option-card.armed-trap .btn-trap {
+            background: var(--warn);
+            border-color: var(--warn);
+            color: #ffffff;
         }
 
         /* SFX GRID */
         .sfx-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
+            grid-template-columns: repeat(2, 1fr);
             gap: 0.5rem;
         }
-        .btn-sfx {
-            background: var(--bg-input);
-            border: 1px solid var(--border-color);
-            color: var(--text-primary);
-            padding: 0.65rem 0.2rem;
-            border-radius: 12px;
-            font-size: 0.78rem;
-            font-weight: 700;
-            cursor: pointer;
-            text-align: center;
-            transition: transform 0.1s;
-        }
-        .btn-sfx:active {
-            transform: scale(0.92);
-            background: #2b3859;
+
+        @media (min-width: 480px) {
+            .sfx-grid {
+                grid-template-columns: repeat(4, 1fr);
+            }
         }
 
         /* MODAL */
         .modal-overlay {
             position: fixed;
-            top: 0;
-            left: 0;
-            width: 100vw;
-            height: 100vh;
-            background: rgba(11, 15, 25, 0.9);
+            inset: 0;
+            background: rgba(11, 15, 25, 0.84);
             backdrop-filter: blur(6px);
             display: none;
             justify-content: center;
@@ -572,38 +692,34 @@
             z-index: 9999;
             opacity: 0;
             pointer-events: none;
-            transition: opacity 0.2s ease;
+            transition: opacity 0.18s ease;
             padding: 1rem;
         }
+
         .modal-overlay.active {
             display: flex !important;
             opacity: 1 !important;
             pointer-events: auto !important;
         }
+
         .modal-card {
-            background: var(--bg-card);
-            border: 1px solid rgba(255, 255, 255, 0.15);
+            background: var(--surface);
+            border: 1px solid var(--line);
             padding: 1.5rem;
             border-radius: 20px;
             width: 100%;
-            max-width: 400px;
+            max-width: 420px;
             display: flex;
             flex-direction: column;
-            gap: 1rem;
+            gap: 0.9rem;
         }
-        .form-input, .form-textarea {
-            background: var(--bg-input);
-            border: 1px solid var(--border-color);
-            color: var(--text-primary);
-            padding: 0.65rem 0.9rem;
-            border-radius: 10px;
-            font-size: 0.9rem;
-            width: 100%;
-            outline: none;
-        }
-        .form-textarea {
-            resize: vertical;
-            min-height: 100px;
+
+        .form-label {
+            display: block;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--ink-muted);
+            margin-bottom: 0.3rem;
         }
 
         /* TOAST */
@@ -611,20 +727,21 @@
             position: fixed;
             bottom: 20px;
             left: 50%;
-            transform: translateX(-50%) translateY(30px);
+            transform: translateX(-50%) translateY(24px);
             background: #10b981;
-            color: white;
-            padding: 0.7rem 1.4rem;
-            border-radius: 30px;
+            color: #ffffff;
+            padding: 0.65rem 1.2rem;
+            border-radius: 999px;
             font-weight: 700;
-            font-size: 0.85rem;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            font-size: 0.84rem;
+            box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
             opacity: 0;
-            transition: all 0.3s ease;
+            transition: opacity 0.2s ease, transform 0.2s ease;
             pointer-events: none;
-            z-index: 2000;
+            z-index: 10000;
             white-space: nowrap;
         }
+
         .toast.show {
             opacity: 1;
             transform: translateX(-50%) translateY(0);
@@ -634,133 +751,167 @@
 <body>
 
     <div class="container">
-        
-        <!-- HEADER -->
-        <div class="header">
-            <h1>🕵️ Master-Control</h1>
-            <div id="statusBadge" class="status-badge">Verbinde...</div>
+
+        <header class="header">
+            <h1>Glücksrad Remote</h1>
+            <div class="header-right">
+                <div id="statusBadge" class="conn-status">
+                    <span class="conn-dot"></span>
+                    <span id="statusText">Verbindet…</span>
+                </div>
+                <button id="btnLockRemote" class="btn btn-lock" type="button" style="display: none;">Sperren</button>
+            </div>
+        </header>
+
+        <!-- PASSWORTSCHUTZ -->
+        <div id="authGate" class="lock-screen">
+            <section class="card lock-card">
+                <div>
+                    <h2 class="section-title" style="font-size: 1.25rem;">Passwort eingeben</h2>
+                    <p style="font-size: 0.86rem; color: var(--ink-muted); margin-top: 0.25rem;">
+                        Bitte entsperren, um alle Räume zu sehen und zu steuern.
+                    </p>
+                </div>
+                <form id="authForm" style="display: flex; flex-direction: column; gap: 0.75rem;">
+                    <input type="password" id="authPasswordInput" class="input" placeholder="Passwort / PIN" autocomplete="current-password" required>
+                    <div id="authError" class="lock-error"></div>
+                    <button id="authSubmitBtn" class="btn btn-primary" type="submit" style="width: 100%;">Entsperren</button>
+                </form>
+            </section>
         </div>
 
-        <!-- 1. RAUM- & GLÜCKSRÄDER-AUSWAHL -->
-        <div id="roomSelectView">
-            <div class="section-card">
-                <div class="section-title">
-                    <span>🎡 Verfügbare Glücksräder</span>
+        <!-- 1. RAUM-AUSWAHL (ALLE RÄUME NACH LOGIN SICHTBAR) -->
+        <div id="roomSelectView" style="display: none;">
+            <section class="card">
+                <div class="section-head">
+                    <h2 class="section-title">Alle Räume</h2>
+                    <span id="roomsCountMeta" class="section-meta">Lädt…</span>
                 </div>
-                <div id="wheelsRemoteList" class="remote-rooms-list">
-                    <div style="text-align: center; color: var(--text-secondary); padding: 1rem;">
-                        Lade Glücksräder aus Firebase...
+                <div id="onlineSummaryBanner" class="online-summary" style="display: none;"></div>
+                <div id="wheelsRemoteList" class="rooms-list">
+                    <div style="color: var(--ink-muted); padding: 0.85rem 0; font-size: 0.9rem;">
+                        Lade Räume…
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <button id="btnOpenCreateModal" class="btn-create-mobile" onclick="if(window.openMobileModal)window.openMobileModal()">
-                ➕ Neues Glücksrad anlegen
+            <button id="btnOpenCreateModal" class="btn btn-primary" type="button" style="width: 100%;" onclick="if(window.openMobileModal)window.openMobileModal()">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+                <span>Neues Rad anlegen</span>
             </button>
 
-            <div class="section-card">
-                <div class="section-title">
-                    <span>Manuelle Raum-ID / PIN</span>
+            <section class="card">
+                <div class="section-head" style="margin-bottom: 0.6rem;">
+                    <h2 class="section-title">Raum-ID direkt öffnen</h2>
                 </div>
                 <div class="manual-room-box">
-                    <input type="text" id="manualRoomInput" class="manual-room-input" placeholder="z.B. standard oder PIN">
-                    <button id="btnJoinManualRoom" class="btn-join-manual">Beitreten</button>
+                    <input type="text" id="manualRoomInput" class="input" placeholder="z. B. standard oder klasse8a">
+                    <button id="btnJoinManualRoom" class="btn" type="button">Öffnen</button>
                 </div>
-            </div>
+            </section>
         </div>
 
-        <!-- 2. MASTER-CONTROL STEUERUNG FÜR DAS GEWÄHLTE RAD -->
+        <!-- 2. STEUERUNGSANSICHT -->
         <div id="controlView">
-            
-            <div class="control-top-bar">
-                <button id="btnBackToRooms" class="btn-back-rooms">← Räder</button>
-                <div style="display: flex; align-items: center; gap: 0.5rem; overflow: hidden;">
-                    <span id="activeRoomNameBadge" class="active-room-badge">Standard Glücksrad</span>
-                    <span id="roomLiveStatus" class="room-live-status-pill waiting">⏳ Warte auf PC...</span>
+
+            <div class="control-bar">
+                <button id="btnBackToRooms" class="btn" type="button" style="min-height: 38px; padding: 0 0.75rem;">
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+                    <span>Räume</span>
+                </button>
+                <div class="control-room-meta">
+                    <div id="activeRoomNameBadge" class="active-room-title">Standard Glücksrad</div>
+                    <div id="roomLiveStatus" class="live-room-text">Warte auf PC</div>
                 </div>
             </div>
 
-            <!-- STATUS DER MAIN-WHEEL FALLE -->
-            <div id="trapCard" class="trap-status-card">
-                <div class="trap-info">
-                    <span class="trap-label">🎯 Nächster PC-Klick ist eingestellt auf:</span>
-                    <span id="trapDisplay" class="trap-value">🎲 Echter Zufall</span>
+            <!-- LIVE ERGEBNIS SPIEGEL -->
+            <div id="lastResultCard" class="result-card">
+                <div style="min-width: 0;">
+                    <div class="result-label">Letztes Ergebnis</div>
+                    <div id="lastResultValue" class="result-value empty">Noch kein Dreh</div>
                 </div>
-                <button id="clearTrapBtn" class="btn-clear-trap" style="display: none;">Reset</button>
+                <div id="lastResultMeta" class="result-meta"></div>
             </div>
 
-            <!-- SCHNELL-DREH BUTTONS -->
-            <div class="btn-group-main">
-                <button id="randomSpinBtn" class="btn-action">🎲 100% Zufall</button>
-                <button id="weightedSpinBtn" class="btn-action weighted">⚖️ Gewichtet Drehen</button>
+            <!-- VORGEMERKTER NÄCHSTER KLICK -->
+            <div id="trapCard" class="trap-card">
+                <div style="min-width: 0;">
+                    <div class="trap-label">Nächster PC-Klick</div>
+                    <div id="trapDisplay" class="trap-value">Zufall</div>
+                </div>
+                <button id="clearTrapBtn" class="btn" type="button" style="display: none; min-height: 36px; padding: 0 0.75rem; font-size: 0.8rem;">Aufheben</button>
             </div>
 
-            <!-- MANIPULATIONS- UND CHANCEN-STEUERUNG -->
-            <div class="section-card">
-                <div class="section-title">
-                    <span>⚙️ Optionen & Gewinnchancen</span>
-                    <span id="itemCount" style="font-size: 0.8rem; color: #818cf8;">0 Optionen</span>
+            <!-- HAUPT-DREHBUTTONS -->
+            <div class="spin-actions">
+                <button id="randomSpinBtn" class="btn btn-primary" type="button">Zufall drehen</button>
+                <button id="weightedSpinBtn" class="btn btn-online" type="button">Gewichtet drehen</button>
+            </div>
+
+            <!-- OPTIONEN & GEWICHTE -->
+            <section class="card">
+                <div class="section-head">
+                    <h2 class="section-title">Optionen & Gewichte</h2>
+                    <span id="itemCount" class="section-meta">0 Einträge</span>
                 </div>
 
                 <div class="preset-bar">
-                    <button class="btn-preset" data-action="shuffle" style="background: rgba(99, 102, 241, 0.25); color: #a5b4fc; border-color: #6366f1; font-weight: 800;">🔀 Alles mischen</button>
-                    <button class="btn-preset" data-action="50">Alle 50w</button>
-                    <button class="btn-preset" data-action="100">Alle 100w</button>
-                    <button class="btn-preset" data-action="lock0">Ziel 1 = 0%</button>
-                    <button class="btn-preset" data-action="force100">Ziel 1 = 100%</button>
-                    <button class="btn-preset" data-action="chaos">🎲 Chaos</button>
+                    <button class="btn-preset primary-preset" data-action="shuffle" type="button">Mischen</button>
+                    <button class="btn-preset" data-action="50" type="button">Alle 50</button>
+                    <button class="btn-preset" data-action="100" type="button">Alle 100</button>
+                    <button class="btn-preset" data-action="lock0" type="button">#1 = 0%</button>
+                    <button class="btn-preset" data-action="force100" type="button">#1 = 100%</button>
+                    <button class="btn-preset" data-action="chaos" type="button">Zufällig</button>
                 </div>
 
-                <div id="optionsList" class="options-grid">
-                    <!-- Wird dynamisch befüllt -->
-                </div>
-            </div>
+                <div id="optionsList" class="options-grid"></div>
+            </section>
 
-            <!-- LIVE SOUND & EFFEKTE STEUERUNG -->
-            <div class="section-card">
-                <div class="section-title">
-                    <span>🔊 Live Effekte an PC senden</span>
+            <!-- LIVE EFFEKTE -->
+            <section class="card">
+                <div class="section-head">
+                    <h2 class="section-title">Effekte am PC</h2>
                 </div>
                 <div class="sfx-grid">
-                    <button class="btn-sfx" data-effect="confetti">🎉 Konfetti</button>
-                    <button class="btn-sfx" data-effect="cheer">👏 Applaus</button>
-                    <button class="btn-sfx" data-effect="drumroll">🥁 Wirbel</button>
-                    <button class="btn-sfx" data-effect="fail">💥 Drama</button>
+                    <button class="btn" data-effect="confetti" type="button">Konfetti</button>
+                    <button class="btn" data-effect="cheer" type="button">Applaus</button>
+                    <button class="btn" data-effect="drumroll" type="button">Wirbel</button>
+                    <button class="btn" data-effect="fail" type="button">Drama</button>
                 </div>
-            </div>
+            </section>
 
         </div>
 
     </div>
 
-    <!-- MODAL: NEUES RAD VOM HANDY ANLEGEN -->
+    <!-- MODAL: NEUES RAD -->
     <div id="mobileWheelModal" class="modal-overlay">
         <div class="modal-card">
-            <h3 style="font-size: 1.1rem; font-weight: 800;">➕ Neues Glücksrad</h3>
-            <form id="mobileWheelForm" style="display: flex; flex-direction: column; gap: 0.8rem;">
+            <h3 class="section-title" style="font-size: 1.2rem;">Neues Glücksrad</h3>
+            <form id="mobileWheelForm" style="display: flex; flex-direction: column; gap: 0.75rem;">
                 <div>
-                    <label style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 700;">Name:</label>
-                    <input type="text" id="mobileTitleInput" class="form-input" placeholder="Name" required>
+                    <label class="form-label" for="mobileTitleInput">Name</label>
+                    <input type="text" id="mobileTitleInput" class="input" placeholder="Name" required>
                 </div>
                 <div>
-                    <label style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 700;">Raum-ID:</label>
-                    <input type="text" id="mobileIdInput" class="form-input" placeholder="ID" required>
+                    <label class="form-label" for="mobileIdInput">Raum-ID</label>
+                    <input type="text" id="mobileIdInput" class="input" placeholder="ID" required>
                 </div>
                 <div>
-                    <label style="font-size: 0.8rem; color: var(--text-secondary); font-weight: 700;">Optionen (1 pro Zeile):</label>
-                    <textarea id="mobileOptionsTextarea" class="form-textarea" required></textarea>
+                    <label class="form-label" for="mobileOptionsTextarea">Optionen (eine pro Zeile)</label>
+                    <textarea id="mobileOptionsTextarea" class="textarea" required></textarea>
                 </div>
-                <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.4rem;">
-                    <button type="button" id="btnCloseMobileModal" class="btn-select-room" style="background:#223052;" onclick="if(window.closeMobileModal)window.closeMobileModal()">Abbrechen</button>
-                    <button type="submit" class="btn-select-room">Speichern & Öffnen</button>
+                <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.25rem;">
+                    <button type="button" id="btnCloseMobileModal" class="btn" onclick="if(window.closeMobileModal)window.closeMobileModal()">Abbrechen</button>
+                    <button type="submit" class="btn btn-primary">Speichern</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <div id="toast" class="toast">Befehl gesendet! 🚀</div>
+    <div id="toast" class="toast">Gesendet</div>
 
-    <!-- Remote Logic mit Firebase & Socket -->
     <script type="module" src="/src/remote-control.ts"></script>
 </body>
 </html>
