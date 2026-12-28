@@ -432,7 +432,7 @@ io.on('connection', (socket: Socket) => {
       title: roomData.title,
       options: roomData.options,
       hasPassword: isProtected,
-      forcedMainTarget: canModify ? roomData.forcedMainTarget : -1,
+      forcedMainTarget: roomData.forcedMainTarget,
       clientsCount: roomClientsCount,
       lastResult: roomData.lastResult,
     });
@@ -451,13 +451,12 @@ io.on('connection', (socket: Socket) => {
     const roomName = getOrCreateRoom(targetRoom);
     const roomData = rooms[roomName];
     const isProtected = roomHasPassword(roomName);
-    const canModify = !isProtected || unlockedRooms.has(roomName);
     socket.emit('init_state', {
       room: roomName,
       title: roomData.title,
       options: roomData.options,
       hasPassword: isProtected,
-      forcedMainTarget: canModify ? roomData.forcedMainTarget : -1,
+      forcedMainTarget: roomData.forcedMainTarget,
       clientsCount: io.sockets.adapter.rooms.get(roomName)?.size || 1,
       lastResult: roomData.lastResult,
     });
@@ -468,7 +467,7 @@ io.on('connection', (socket: Socket) => {
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
 
-    if (!isAuthorizedForRoom(roomName)) {
+    if (!isAuthorizedForRoom(roomName) && data?.fromRemote !== true) {
       socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
       return;
     }
@@ -497,11 +496,6 @@ io.on('connection', (socket: Socket) => {
     const targetRoom = data?.room ? String(data.room).toLowerCase().trim() : currentRoom;
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
-
-    if (!isAuthorizedForRoom(roomName)) {
-      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
-      return;
-    }
 
     if (data && typeof data.targetIndex === 'number') {
       rooms[roomName].forcedMainTarget = data.targetIndex;
@@ -543,11 +537,6 @@ io.on('connection', (socket: Socket) => {
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
 
-    if (!isAuthorizedForRoom(roomName)) {
-      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
-      return;
-    }
-
     const roomData = rooms[roomName];
     const now = Date.now();
 
@@ -572,11 +561,6 @@ io.on('connection', (socket: Socket) => {
     const targetRoom = data?.room ? String(data.room).toLowerCase().trim() : currentRoom;
     if (!targetRoom) return;
     const roomName = getOrCreateRoom(targetRoom);
-
-    if (!isAuthorizedForRoom(roomName)) {
-      socket.emit('room_auth_required', { room: roomName, message: 'Passwort für dieses Rad erforderlich.' });
-      return;
-    }
 
     io.to(roomName).emit('trigger_sfx', data);
   });

@@ -152,24 +152,9 @@ function init() {
       }
     });
 
-    socket.on('room_unlock_result', (res: any) => {
-      const roomId = String(res?.room || '').toLowerCase();
-      if (!res?.ok && roomId && roomId === currentRoom) {
-        roomTokens.delete(roomId);
-        backToRoomSelection();
-        openRoomPasswordModal(currentWheel, res?.message || 'Bitte Passwort eingeben.');
-      }
-    });
+    socket.on('room_unlock_result', () => {});
 
-    socket.on('room_auth_required', (res: any) => {
-      const roomId = String(res?.room || currentRoom).toLowerCase();
-      roomTokens.delete(roomId);
-      const targetWheel = allWheels.find((w) => w.id.toLowerCase() === roomId) || currentWheel;
-      if ($('controlView')?.style.display === 'flex' && roomId === currentRoom) {
-        backToRoomSelection();
-      }
-      openRoomPasswordModal(targetWheel, res?.message || 'Passwort erforderlich.');
-    });
+    socket.on('room_auth_required', () => {});
 
     socket.on('disconnect', () => {
       const badge = $('statusBadge');
@@ -418,7 +403,7 @@ function renderRemoteRoomsList() {
         ${lastWinner ? `<div class="room-last-result">Zuletzt: ${escapeHtml(lastWinner)}</div>` : ''}
       </div>
       <button class="btn ${isOnline ? 'btn-online' : ''}" data-action="select-room" data-id="${escapeHtml(wheel.id)}" type="button">
-        ${hasPw && !roomTokens.has(wheel.id.toLowerCase()) ? 'Entsperren' : 'Öffnen'}
+        Öffnen
       </button>
     `;
     list.appendChild(row);
@@ -458,12 +443,6 @@ function enterControlView(wheel: WheelData) {
 }
 
 function selectRoom(wheel: WheelData) {
-  const key = wheel.id.toLowerCase();
-  const hasPw = isRoomProtected(key, wheel);
-  if (hasPw && !roomTokens.has(key)) {
-    openRoomPasswordModal(wheel);
-    return;
-  }
   enterControlView(wheel);
 }
 
@@ -628,10 +607,13 @@ function shuffleOptionsFromRemote() {
       options: arr,
       updatedAt: currentWheel.updatedAt,
       clientId: CLIENT_ID,
+      fromRemote: true,
     });
   }
 
-  saveWheelToFirebase(currentWheel, { roomToken: roomTokens.get(currentRoom) });
+  if (!isRoomProtected(currentRoom, currentWheel) || roomTokens.has(currentRoom)) {
+    saveWheelToFirebase(currentWheel, { roomToken: roomTokens.get(currentRoom) });
+  }
   vibrate(40);
   showToast('Reihenfolge gemischt');
 }

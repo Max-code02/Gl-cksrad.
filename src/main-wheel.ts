@@ -807,10 +807,16 @@ function openWheelModal(wheelToEdit?: WheelData) {
     if (optText) optText.value = wheelToEdit.options.join('\n');
     if (durInput) durInput.value = String(Math.round((wheelToEdit.spinDuration || 6000) / 1000));
     if (wheelToEdit.hasPassword) {
-      if (pwHint) pwHint.textContent = 'Aktuell geschützt – leer lassen, um das Passwort zu behalten.';
+      if (pwHint) {
+        pwHint.textContent = 'Aktuell geschützt – leer lassen, um das Passwort zu behalten.';
+        pwHint.style.display = 'block';
+      }
       if (removePwRow) removePwRow.style.display = 'inline-flex';
     } else {
-      if (pwHint) pwHint.textContent = 'Optional – schützt Remote-Steuerung und Änderungen an diesem Rad.';
+      if (pwHint) {
+        pwHint.textContent = '';
+        pwHint.style.display = 'none';
+      }
       if (removePwRow) removePwRow.style.display = 'none';
     }
   } else {
@@ -823,7 +829,10 @@ function openWheelModal(wheelToEdit?: WheelData) {
     }
     if (optText) optText.value = '10 Punkte\n20 Punkte\nPopcorn (groß)\n5 Punkte\nNiete';
     if (durInput) durInput.value = '6';
-    if (pwHint) pwHint.textContent = 'Optional – schützt Remote-Steuerung und Änderungen an diesem Rad.';
+    if (pwHint) {
+      pwHint.textContent = '';
+      pwHint.style.display = 'none';
+    }
     if (removePwRow) removePwRow.style.display = 'none';
   }
 }
